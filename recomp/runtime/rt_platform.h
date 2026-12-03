@@ -120,7 +120,7 @@ void rt_gpu_worker(volatile int* stop);
 void plat_gpu_boost_helper(int on);
 /* telemetry: the helper's share of the bands over the last 60 vblanks (%),
  * segments drawn, bands drawn ([0] helper, [1] worker), segments ended by
- * a VRAM dependency */
+ * a VRAM dependency (a primitive sampling rows it draws included) */
 extern uint32_t g_rt_gpu_split, g_rt_gpu_barriers;
 extern uint32_t g_rt_gpu_bands[2], g_rt_gpu_hazards;
 /* Frameskip, with a GPU worker: when the game has queued two more vblanks

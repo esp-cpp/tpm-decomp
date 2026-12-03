@@ -162,8 +162,12 @@ static inline int lead_idx(void) { return async_on ? 1 : 0; }
  * vblank (the display reads VRAM), the worker running out of queued words,
  * a full buffer, and an entry that reads VRAM some earlier entry wrote (a
  * texture or CLUT drawn this segment: the writer's band may be another
- * core's, still in flight) or writes VRAM an earlier entry read. Entries
- * hold the bands their rows touch; one outside the draw area is dropped.
+ * core's, still in flight) or writes VRAM an earlier entry read. An entry
+ * that reads and writes rows of one band only orders against nothing: that
+ * band's core draws it after the band's earlier entries, as one worker
+ * would. A primitive that samples rows it draws itself (across bands) is
+ * drawn whole by the worker, alone. Entries hold the bands their rows
+ * touch; one outside the draw area is dropped.
  * The ring's read position is published only between segments, so a drained
  * queue still means everything in it is drawn. */
 #define SEG_WORDS (1u << 15)      /* 128 KB */
@@ -184,7 +188,14 @@ static uint32_t seg_n;      /* words used */
 static uint32_t seg_prims;  /* primitives and fills in it */
 static uint32_t seg_mask;   /* the bands its entries touch */
 static SegState seg_s0;     /* the drawing state it starts from */
-static Box seg_wr, seg_rd;  /* VRAM it writes / reads (textures, CLUTs) */
+/* VRAM the segment writes / reads (textures, CLUTs), as a few boxes: one
+ * box around everything would join the textures to the frame buffer */
+#define SEG_BOXES 8
+typedef struct {
+    int n;
+    Box b[SEG_BOXES];
+} BoxList;
+static BoxList seg_wr, seg_rd;
 /* the hand-out: (generation << 16) | (bands left: [lo, hi) of seg_list).
  * The worker takes from the front, the helper from the back. */
 static volatile uint32_t seg_claim, seg_done;
@@ -455,6 +466,33 @@ static inline int box_hit(const Box* a, const Box* b) {
     return !box_empty(a) && !box_empty(b) && a->x0 <= b->x1 && b->x0 <= a->x1 && a->y0 <= b->y1 &&
            b->y0 <= a->y1;
 }
+static inline int boxes_hit(const Box* a, const BoxList* l) {
+    for (int i = 0; i < l->n; i++)
+        if (box_hit(a, &l->b[i])) return 1;
+    return 0;
+}
+static inline int box_area(const Box* b) { return (b->x1 - b->x0 + 1) * (b->y1 - b->y0 + 1); }
+/* into a box it touches, else a new one, else the one it grows least */
+static void boxes_add(BoxList* l, const Box* a) {
+    if (box_empty(a)) return;
+    int best = -1, best_cost = 0;
+    for (int i = 0; i < l->n; i++) {
+        const Box* b = &l->b[i];
+        if (a->x0 <= b->x1 + 1 && b->x0 <= a->x1 + 1 && a->y0 <= b->y1 + 1 && b->y0 <= a->y1 + 1) {
+            box_add(&l->b[i], a);
+            return;
+        }
+        Box u = *b;
+        box_add(&u, a);
+        const int cost = box_area(&u) - box_area(b);
+        if (best < 0 || cost < best_cost) best = i, best_cost = cost;
+    }
+    if (l->n < SEG_BOXES) {
+        l->b[l->n++] = *a;
+        return;
+    }
+    box_add(&l->b[best], a);
+}
 
 /* The VRAM a textured primitive reads, from the range of its UVs (a texel
  * of slack for the interpolation's rounding; the whole page when a wrap or
@@ -635,8 +673,7 @@ static void seg_flush(void) {
         g_rt_gpu_bands[1] += mine;
     }
     seg_n = seg_prims = seg_mask = 0;
-    box_clear(&seg_wr);
-    box_clear(&seg_rd);
+    seg_wr.n = seg_rd.n = 0;
     g_rt_gpu_barriers++;
     ds_apply(&ds); /* (VRAM moves and transfers run on the worker's state) */
     Draw_SetBand(0, VRAM_H - 1);
@@ -648,13 +685,33 @@ static void seg_add(const uint32_t* cmd, int len) {
     const int state = c >= 0xE1 && c <= 0xE6;
     Box wr, tx, cl;
     uint32_t bits = ~0u;
+    int one_band = 0;
     if (!state) {
         if (!cmd_extent(cmd, len, &wr, &tx, &cl)) return; /* draws nothing */
-        if (box_hit(&tx, &seg_wr) || box_hit(&cl, &seg_wr) || box_hit(&wr, &seg_rd)) {
+        bits = band_bits(wr.y0, wr.y1);
+        uint32_t rbits = 0;
+        if (!box_empty(&tx)) rbits |= band_bits(tx.y0, tx.y1);
+        if (!box_empty(&cl)) rbits |= band_bits(cl.y0, cl.y1);
+        one_band = !(bits & (bits - 1)) && !(rbits & ~bits);
+        if (!one_band && (box_hit(&tx, &wr) || box_hit(&cl, &wr))) {
+            /* samples rows it draws, across bands: whole, by the worker, in
+             * order (a segment of its own) */
+            g_rt_gpu_hazards++;
+            seg_flush();
+            seg_s0 = ds;
+            seg[0] = (uint32_t)len;
+            seg[1] = bits;
+            for (int i = 0; i < len; i++) seg[2 + i] = cmd[i];
+            seg_n = 2 + (uint32_t)len;
+            seg_prims = 1;
+            seg_mask = bits;
+            seg_flush();
+            return;
+        }
+        if ((!one_band && (boxes_hit(&tx, &seg_wr) || boxes_hit(&cl, &seg_wr))) || boxes_hit(&wr, &seg_rd)) {
             g_rt_gpu_hazards++;
             seg_flush();
         }
-        bits = band_bits(wr.y0, wr.y1);
     }
     if (seg_n + 2 + (uint32_t)len > SEG_WORDS) seg_flush();
     if (!seg_n) seg_s0 = ds;
@@ -669,9 +726,11 @@ static void seg_add(const uint32_t* cmd, int len) {
     }
     seg_mask |= bits;
     seg_prims++;
-    box_add(&seg_wr, &wr);
-    box_add(&seg_rd, &tx);
-    box_add(&seg_rd, &cl);
+    boxes_add(&seg_wr, &wr);
+    if (!one_band) { /* (a one-band entry reads before any later write to its rows) */
+        boxes_add(&seg_rd, &tx);
+        boxes_add(&seg_rd, &cl);
+    }
 }
 
 /* the helper (rt_gpu_worker_n(stop, 0) with rt_gpu_set_async(2)): bands
