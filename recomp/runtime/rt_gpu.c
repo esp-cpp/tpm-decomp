@@ -94,18 +94,17 @@ void Draw_Reset(void) {
 
 
 /* ---- state ----
- * The GP0 stream is parsed where it is executed. With two workers (see
- * rt_gpu_set_async) both parse and execute the whole stream, each drawing
- * only its band of rows; everything below that is per worker lives in a
- * Parser, indexed like the rasterizer's own per-core state (soft_core()). */
+ * The GP0 stream is parsed where it is executed: on the CPU's thread, or on
+ * the GPU worker (rt_gpu_set_async). Its state lives in a Parser, indexed
+ * like the rasterizer's own per-core state (soft_core()). */
 static void gpu_drain(void);
 #define RING_WORDS (1u << 16)
-static uint32_t* ring;             /* the async queue: entries of words (below) */
-static uint32_t ring_w, ring_r[2]; /* words; producer / each worker (published) */
-static uint32_t ring_r_local[2];   /* each worker's own position */
-static int async_on;               /* 0: drawing on the CPU's thread; 1, 2 workers */
-static volatile int prod_wait;     /* the CPU's thread waits for ring space */
-uint64_t g_rt_gpu_prod_wait_us;    /* ... and its time doing so (benchmarks) */
+static uint32_t* ring;          /* the async queue: entries of words (below) */
+static uint32_t ring_w, ring_r; /* words; producer / worker (published) */
+static uint32_t ring_r_local;   /* the worker's own position */
+static int async_on;            /* 0: drawing on the CPU's thread; 1: a worker */
+static volatile int prod_wait;  /* the CPU's thread waits for ring space */
+uint64_t g_rt_gpu_prod_wait_us; /* ... and its time doing so (benchmarks) */
 
 typedef struct {
     uint32_t cmd[16];
@@ -142,60 +141,61 @@ static FsBuf fs_buf[FS_BUFS];
 static int fs_cur = -1, fs_next;
 static void fs_reset(void);
 
-/* the worker that does what only one may (VRAM moves and transfers, the
- * display), and whose parser the CPU's thread reads back */
+/* the parser the CPU's thread reads back (GPUSTAT, GPUREAD): the worker's
+ * when there is one */
 static inline int lead_idx(void) { return async_on ? 1 : 0; }
-static inline Parser* me(void) { return &P[soft_core()]; }
-static inline int is_lead(void) { return soft_core() == lead_idx(); }
 
-/* ---- two workers: bands and rendezvous ----
- * Worker 1 draws the top `split` rows of the draw area (and every VRAM row
- * above), worker 0 the rest. The split moves at vblanks, a few rows at a
- * time, toward equal busy times; both read it only between the vblank's two
- * rendezvous, so they always agree on who owns a row. */
-static int nworkers;
-static int split = 120;
-static uint64_t busy_us[2], wait_us[2];
-uint32_t g_rt_gpu_split, g_rt_gpu_barriers; /* telemetry */
-uint64_t g_rt_gpu_wait_us[2];               /* each worker's time at rendezvous */
-
-static void apply_band(Parser* p) {
-    if (nworkers != 2) {
-        Draw_SetBand(0, VRAM_H - 1);
-        return;
-    }
-    int s = p->ay0 + split;
-    if (s > VRAM_H) s = VRAM_H;
-    if (soft_core() == 1) Draw_SetBand(0, s - 1);
-    else Draw_SetBand(s, VRAM_H - 1);
-}
-
-uint32_t g_bar_why[4]; /* debug: feedback, load, move/store, vblank */
-static volatile int bar_count;
-static volatile unsigned bar_gen;
-static void barrier_(int counted);
-static void gpu_barrier(void) { barrier_(1); }
-static void barrier_(int counted) {
-    if (nworkers != 2) return;
-    const unsigned gen = __atomic_load_n(&bar_gen, __ATOMIC_ACQUIRE);
-    if (__atomic_add_fetch(&bar_count, 1, __ATOMIC_ACQ_REL) == 2) {
-        __atomic_store_n(&bar_count, 0, __ATOMIC_RELAXED);
-        __atomic_store_n(&bar_gen, gen + 1, __ATOMIC_RELEASE);
-        if (soft_core() == 1) g_rt_gpu_barriers++;
-        return;
-    }
-    const uint64_t t0 = plat_time_us();
-    uint32_t n = 0;
-    while (__atomic_load_n(&bar_gen, __ATOMIC_ACQUIRE) == gen) {
-        if ((++n & 0xFFF) == 0 && plat_time_us() - t0 > 2000000) {
-            RT_LOG("gpu: worker %d alone at a rendezvous for 2 s", soft_core());
-            break;
-        }
-    }
-    const uint64_t waited = plat_time_us() - t0;
-    if (counted) wait_us[soft_core()] += waited; /* not work */
-    g_rt_gpu_wait_us[soft_core()] += waited;
-}
+/* ---- a helper: the worker's segments, drawn in bands by two cores ----
+ * With rt_gpu_set_async(2) the worker (on core 1) still parses the whole
+ * stream, but collects what it would draw -- primitives, fills and the
+ * drawing state between them -- into a segment, which both cores then draw:
+ * the rows of VRAM are cut into bands, and the worker and the helper (on
+ * core 0) each take the next band nobody has drawn yet and run the whole
+ * segment clipped to it. A band's rows see its primitives in stream order,
+ * so the pixels are those of one worker. The helper runs below the game, in
+ * the time core 0 would idle waiting for the drawing; the worker never waits
+ * for it except for a band it is in the middle of (then it lifts the
+ * helper above the game until that band is done).
+ *
+ * A segment ends before anything the bands could disagree on: VRAM
+ * transfers and moves (the worker runs those alone, between segments), the
+ * vblank (the display reads VRAM), the worker running out of queued words,
+ * a full buffer, and an entry that reads VRAM some earlier entry wrote (a
+ * texture or CLUT drawn this segment: the writer's band may be another
+ * core's, still in flight) or writes VRAM an earlier entry read. Entries
+ * hold the bands their rows touch; one outside the draw area is dropped.
+ * The ring's read position is published only between segments, so a drained
+ * queue still means everything in it is drawn. */
+#define SEG_WORDS (1u << 15)      /* 128 KB */
+#define SEG_SOLO 8                /* fewer primitives: the worker alone */
+static int helper_on;             /* rt_gpu_set_async(2) */
+static int band_shift = 5;        /* 16 bands of 32 rows, a mask bit each (16-row bands
+                                   * measured as fast on the board, with ten times the
+                                   * worker's waits for the helper) */
+typedef struct {
+    int x0, y0, x1, y1; /* inclusive; empty when x0 > x1 */
+} Box;
+typedef struct {
+    uint32_t e1, e2, e5, e6;
+    int ax0, ay0, ax1, ay1;
+} SegState;
+static uint32_t* seg;       /* entries: n, band mask, n GP0 words */
+static uint32_t seg_n;      /* words used */
+static uint32_t seg_prims;  /* primitives and fills in it */
+static uint32_t seg_mask;   /* the bands its entries touch */
+static SegState seg_s0;     /* the drawing state it starts from */
+static Box seg_wr, seg_rd;  /* VRAM it writes / reads (textures, CLUTs) */
+/* the hand-out: (generation << 16) | (bands left: [lo, hi) of seg_list).
+ * The worker takes from the front, the helper from the back. */
+static volatile uint32_t seg_claim, seg_done;
+static uint32_t seg_gen;
+static uint8_t seg_list[32];
+static int seg_nb;
+uint32_t g_rt_gpu_split, g_rt_gpu_barriers; /* helper's bands (%), segments */
+uint64_t g_rt_gpu_wait_us[2];               /* [1]: the worker waiting for the helper */
+uint32_t g_rt_gpu_bands[2];                 /* bands drawn: [0] helper, [1] worker */
+uint32_t g_rt_gpu_hazards;                  /* segments ended by a VRAM dependency */
+static void ds_reset(void);
 
 void rt_gpu_display(RtDisplay* d) {
     static const int hres[4] = {256, 320, 512, 640};
@@ -218,13 +218,14 @@ void rt_gpu_display(RtDisplay* d) {
 
 void gpu_reset(void) {
     Draw_Reset();
+    ds_reset();
     memset(P, 0, sizeof P);
     for (int i = 0; i < 2; i++) {
         P[i].ax1 = VRAM_W - 1;
         P[i].ay1 = VRAM_H - 1;
     }
-    split = 120;
     disp_off = 1;
+    seg_n = seg_prims = seg_mask = 0;
     if (!xfer_buf) xfer_buf = (uint16_t*)plat_alloc(VRAM_W * VRAM_H * 2 + 4);
     if (!xfer_buf) rt_fatal("no memory for VRAM transfers");
 }
@@ -240,7 +241,10 @@ int gpu_alloc(void) {
     }
 #endif
     if (async_on && !ring) ring = (uint32_t*)plat_alloc(RING_WORDS * sizeof(uint32_t));
-    ring_w = ring_r[0] = ring_r[1] = 0;
+    if (helper_on && !seg) seg = (uint32_t*)plat_alloc(SEG_WORDS * sizeof(uint32_t));
+    if (!seg) helper_on = 0; /* (then the worker draws alone) */
+    ring_w = ring_r = 0;
+    seg_n = seg_prims = seg_mask = 0;
     vbl_queued = vbl_done = 0;
     fs_skipping = fs_run = fs_dropped = fs_drew = 0;
     fs_reset();
@@ -252,7 +256,8 @@ uint32_t gpu_mem_bytes(int* count) {
     uint32_t n = VRAM_W * VRAM_H * 2;              /* VRAM */
     n += VRAM_W * VRAM_H * 2 + 4;                  /* transfers */
     n += RING_WORDS * sizeof(uint32_t);            /* the async queue (if any) */
-    *count += 3;
+    n += SEG_WORDS * sizeof(uint32_t);             /* the helper's segments (if any) */
+    *count += 4;
 #ifdef SOFT_TILED_TEX
     n += VRAM_W * VRAM_H * 2;                      /* the tiled texture shadow */
     *count += 1;
@@ -287,7 +292,7 @@ void rt_snap_restored(void) {
 }
 static inline uint32_t ring_tail(void);
 /* the GPU queue holds nothing (the workers drained it) */
-int rt_gpu_queue_empty(void) { return !async_on || !ring || ring_tail() == ring_w; }
+int rt_gpu_queue_empty(void) { return !async_on || !ring || (ring_tail() == ring_w && !seg_n); }
 /* plat_alloc'd ranges a state need not hold right now: the queue once it is
  * empty, and the transfer buffer past the transfer in progress (if any) */
 int rt_snap_dead(void** ptr, uint32_t* size, int max) {
@@ -295,6 +300,10 @@ int rt_snap_dead(void** ptr, uint32_t* size, int max) {
     if (ring && rt_gpu_queue_empty() && n < max) {
         ptr[n] = ring;
         size[n++] = RING_WORDS * sizeof(uint32_t);
+    }
+    if (seg && !seg_n && n < max) {
+        ptr[n] = seg;
+        size[n++] = SEG_WORDS * sizeof(uint32_t);
     }
     uint32_t live = 0;
     for (int i = 0; i < 2; i++)
@@ -314,6 +323,8 @@ void gpu_free(void) {
     gpu_drain();
     plat_free(ring);
     ring = NULL;
+    plat_free(seg);
+    seg = NULL;
 #ifdef SOFT_TILED_TEX
     {
         void** ts = Draw_TiledSlot(); /* (plat_alloc's, not the caches' own) */
@@ -355,23 +366,343 @@ static int packet_len(uint32_t w) {
     return 1;
 }
 
+/* ---- drawing commands: drawn now, or collected for the bands ---- */
+
+/* one GP0 drawing command (a primitive, a fill, E1-E6) into the rasterizer:
+ * the worker drawing alone, and every band's replay of a segment */
+static void draw_cmd(const uint32_t* cmd, int len) {
+    const uint32_t c = cmd[0] >> 24, w = cmd[0];
+    if (c >= 0x20 && c < 0x80) {
+        u_long pk[16];
+        for (int i = 0; i < len; i++) pk[i] = cmd[i];
+        Draw_PushPrim(pk, len);
+        return;
+    }
+    if (c == 0x02) { /* fill: ignores draw area, offset and mask; band-clipped */
+        RECT r;
+        r.x = (short)(cmd[1] & 0x3F0);
+        r.y = (short)((cmd[1] >> 16) & 0x1FF);
+        r.w = (short)(((cmd[2] & 0x3FF) + 15) & ~15);
+        r.h = (short)((cmd[2] >> 16) & 0x1FF);
+        Draw_ClearImage(&r, w & 0xFF, (w >> 8) & 0xFF, (w >> 16) & 0xFF);
+        return;
+    }
+    switch (c) {
+    case 0xE1: {
+        uint32_t t = w;
+        Draw_SetTexpageMode((ParamDrawTexpageMode*)&t);
+        break;
+    }
+    case 0xE2: Draw_SetTextureWindowE2(w & 0xFFFFF); break;
+    case 0xE3: Draw_SetAreaStart(w & 0x3FF, (w >> 10) & 0x1FF); break;
+    case 0xE4: Draw_SetAreaEnd(w & 0x3FF, (w >> 10) & 0x1FF); break;
+    case 0xE5: Draw_SetOffset(s11v(w), s11v(w >> 11)); break;
+    case 0xE6: Draw_SetMask(w & 1, (w >> 1) & 1); break;
+    default: break;
+    }
+}
+
+/* The drawing state the commands collected so far leave the rasterizer in
+ * (what E1-E6 set; a GP1 reset does not touch the rasterizer's), so a
+ * segment's bands all start from the state the stream had there. */
+static SegState ds;
+static void ds_reset(void) {
+    memset(&ds, 0, sizeof ds);
+    ds.ax1 = VRAM_W - 1; /* Draw_Reset's area */
+    ds.ay1 = VRAM_H - 1;
+}
+static void ds_apply(const SegState* s) {
+    uint32_t t = s->e1;
+    Draw_SetTexpageMode((ParamDrawTexpageMode*)&t);
+    Draw_SetTextureWindowE2(s->e2);
+    Draw_SetAreaStart(s->ax0, s->ay0);
+    Draw_SetAreaEnd(s->ax1, s->ay1);
+    Draw_SetOffset(s11v(s->e5), s11v(s->e5 >> 11));
+    Draw_SetMask(s->e6 & 1, (s->e6 >> 1) & 1);
+}
+static void ds_update(uint32_t w) {
+    switch (w >> 24) {
+    case 0xE1: ds.e1 = w; break;
+    case 0xE2: ds.e2 = w & 0xFFFFF; break;
+    case 0xE3: ds.ax0 = (int)(w & 0x3FF); ds.ay0 = (int)((w >> 10) & 0x1FF); break;
+    case 0xE4: ds.ax1 = (int)(w & 0x3FF); ds.ay1 = (int)((w >> 10) & 0x1FF); break;
+    case 0xE5: ds.e5 = w & 0x3FFFFF; break;
+    case 0xE6: ds.e6 = w & 3; break;
+    default: break;
+    }
+}
+
+static inline void box_set(Box* b, int x0, int y0, int x1, int y1) {
+    b->x0 = x0;
+    b->y0 = y0;
+    b->x1 = x1;
+    b->y1 = y1;
+}
+static inline void box_clear(Box* b) { box_set(b, 1, 1, 0, 0); }
+static inline int box_empty(const Box* b) { return b->x0 > b->x1; }
+static inline void box_add(Box* b, const Box* a) {
+    if (box_empty(a)) return;
+    if (box_empty(b)) {
+        *b = *a;
+        return;
+    }
+    if (a->x0 < b->x0) b->x0 = a->x0;
+    if (a->y0 < b->y0) b->y0 = a->y0;
+    if (a->x1 > b->x1) b->x1 = a->x1;
+    if (a->y1 > b->y1) b->y1 = a->y1;
+}
+static inline int box_hit(const Box* a, const Box* b) {
+    return !box_empty(a) && !box_empty(b) && a->x0 <= b->x1 && b->x0 <= a->x1 && a->y0 <= b->y1 &&
+           b->y0 <= a->y1;
+}
+
+/* The VRAM a textured primitive reads, from the range of its UVs (a texel
+ * of slack for the interpolation's rounding; the whole page when a wrap or
+ * a texture window makes the range unclear): its texels and its CLUT. */
+static void tex_reads(uint32_t tpage, uint32_t clut, int u0, int u1, int v0, int v1, Box* tx, Box* cl) {
+    const int px = (int)(tpage & 0xF) * 64, py = (int)((tpage >> 4) & 1) * 256;
+    const int bpp = (int)((tpage >> 7) & 3);
+    const int sh = bpp == 0 ? 2 : bpp == 1 ? 1 : 0;
+    u0--, u1++, v0--, v1++;
+    if (u0 < 0 || u1 > 255 || (ds.e2 & 0x1F)) u0 = 0, u1 = 255;
+    if (v0 < 0 || v1 > 255 || ((ds.e2 >> 5) & 0x1F)) v0 = 0, v1 = 255;
+    box_set(tx, px + (u0 >> sh), py + v0, px + (u1 >> sh), py + v1);
+    if (tx->x1 >= VRAM_W) /* past the row's end: the next row's start */
+        box_set(tx, 0, tx->y0, VRAM_W - 1, tx->y1 + 1 < VRAM_H ? tx->y1 + 1 : VRAM_H - 1);
+    box_clear(cl);
+    if (bpp < 2) {
+        const int cx = (int)(clut & 0x3F) * 16, cy = (int)((clut >> 6) & 0x1FF);
+        const int n = bpp == 0 ? 16 : 256;
+        if (cx + n <= VRAM_W) box_set(cl, cx, cy, cx + n - 1, cy);
+        else box_set(cl, 0, cy, VRAM_W - 1, cy + 1 < VRAM_H ? cy + 1 : VRAM_H - 1);
+    }
+}
+
+/* What a drawing command writes (a primitive: clipped to the draw area; a
+ * fill ignores it) and, textured, reads. 0: it draws nothing. Mirrors the
+ * rasterizer's arithmetic (coordinates, offset, sizes); a primitive the
+ * rasterizer refuses (too large) only costs its bands a look. */
+static int cmd_extent(const uint32_t* cmd, int len, Box* wr, Box* tx, Box* cl) {
+    const uint32_t c = cmd[0] >> 24;
+    box_clear(tx);
+    box_clear(cl);
+    if (c == 0x02) {
+        const int x = (int)(cmd[1] & 0x3F0), y = (int)((cmd[1] >> 16) & 0x1FF);
+        const int w = (int)(((cmd[2] & 0x3FF) + 15) & ~15u), h = (int)((cmd[2] >> 16) & 0x1FF);
+        if (!w || !h) return 0;
+        box_set(wr, x, y, x + w - 1, y + h - 1);
+        if (wr->x1 >= VRAM_W) wr->x0 = 0, wr->x1 = VRAM_W - 1; /* (it wraps) */
+        if (wr->y1 >= VRAM_H) wr->y0 = 0, wr->y1 = VRAM_H - 1;
+        return 1;
+    }
+    int ox = s11v(ds.e5) % VRAM_W, oy = s11v(ds.e5 >> 11) % VRAM_H;
+    if (ox < 0) ox += VRAM_W;
+    if (oy < 0) oy += VRAM_H;
+    const int tex = (c & 4) && (c < 0x40 || c >= 0x60); /* (bit 2 of a line is not) */
+    int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
+    int u0 = 255, u1 = 0, v0 = 255, v1 = 0;
+    uint32_t tpage = ds.e1 & 0xFFFF, clut = 0;
+#define EXT_XY(xy)                                       \
+    do {                                                 \
+        const int X = s11v(xy) + ox, Y = s11v((xy) >> 16) + oy; \
+        if (X < x0) x0 = X;                              \
+        if (X > x1) x1 = X;                              \
+        if (Y < y0) y0 = Y;                              \
+        if (Y > y1) y1 = Y;                              \
+    } while (0)
+    if (c < 0x40) { /* polygon */
+        const int n = (c & 8) ? 4 : 3, gou = (c & 0x10) != 0;
+        int i = 1;
+        for (int k = 0; k < n; k++) {
+            if (k && gou) i++;
+            if (i >= len) return 1; /* (packets are whole: not reached) */
+            EXT_XY(cmd[i]);
+            i++;
+            if (tex) {
+                const uint32_t uv = cmd[i++];
+                const int U = (int)(uv & 0xFF), V = (int)((uv >> 8) & 0xFF);
+                if (U < u0) u0 = U;
+                if (U > u1) u1 = U;
+                if (V < v0) v0 = V;
+                if (V > v1) v1 = V;
+                if (k == 0) clut = uv >> 16;
+                if (k == 1) tpage = uv >> 16;
+            }
+        }
+    } else if (c < 0x60) { /* a line (polylines arrive as lines) */
+        EXT_XY(cmd[1]);
+        EXT_XY(cmd[(c & 0x10) ? 3 : 2]);
+    } else { /* rectangle */
+        int i = 1;
+        EXT_XY(cmd[i]);
+        i++;
+        int U = 0, V = 0;
+        if (tex) {
+            const uint32_t uv = cmd[i++];
+            U = (int)(uv & 0xFF);
+            V = (int)((uv >> 8) & 0xFF);
+            clut = uv >> 16;
+        }
+        int w, h;
+        switch ((c >> 3) & 3) {
+        case 0: w = (int16_t)(cmd[i] & 0xFFFF); h = (int16_t)(cmd[i] >> 16); break;
+        case 1: w = h = 1; break;
+        case 2: w = h = 8; break;
+        default: w = h = 16; break;
+        }
+        if (w <= 0 || h <= 0) return 0;
+        x1 = x0 + w - 1;
+        y1 = y0 + h - 1;
+        u0 = U, u1 = U + w - 1, v0 = V, v1 = V + h - 1;
+    }
+#undef EXT_XY
+    if (x0 < ds.ax0) x0 = ds.ax0;
+    if (x1 > ds.ax1) x1 = ds.ax1;
+    if (y0 < ds.ay0) y0 = ds.ay0;
+    if (y1 > ds.ay1) y1 = ds.ay1;
+    if (x0 > x1 || y0 > y1) return 0;
+    box_set(wr, x0, y0, x1, y1);
+    if (tex) tex_reads(tpage, clut, u0, u1, v0, v1, tx, cl);
+    return 1;
+}
+
+static inline uint32_t band_bits(int y0, int y1) {
+    const int b0 = y0 >> band_shift, b1 = y1 >> band_shift;
+    return (uint32_t)((2ull << b1) - (1ull << b0));
+}
+
+/* the segment, clipped to rows y0..y1: the entries with a bit in `bits` */
+static void seg_run(uint32_t bits, int y0, int y1) {
+    ds_apply(&seg_s0);
+    Draw_SetBand(y0, y1);
+    const uint32_t* e = seg;
+    const uint32_t* const end = seg + seg_n;
+    while (e < end) {
+        const uint32_t n = e[0];
+        if (e[1] & bits) draw_cmd(e + 2, (int)n);
+        e += 2 + n;
+    }
+}
+static void seg_band(int b) {
+    const int rows = 1 << band_shift;
+    seg_run(1u << b, b * rows, b * rows + rows - 1);
+}
+
+/* Draws the segment (with the helper, when it is worth it) and empties it.
+ * Afterwards the worker's rasterizer state is the stream's, over all rows. */
+static void seg_flush(void) {
+    if (!seg_n) return;
+    const uint32_t mask = seg_mask;
+    if (mask && (seg_prims < SEG_SOLO || !(mask & (mask - 1)))) {
+        seg_run(~0u, 0, VRAM_H - 1);
+    } else if (mask) {
+        int nb = 0;
+        for (int b = 0; b < 32; b++)
+            if ((mask >> b) & 1) seg_list[nb++] = (uint8_t)b;
+        seg_nb = nb;
+        __atomic_store_n(&seg_done, 0, __ATOMIC_RELAXED);
+        seg_gen = (seg_gen + 1) & 0xFFFF;
+        __atomic_store_n(&seg_claim, (seg_gen << 16) | ((uint32_t)nb << 8), __ATOMIC_RELEASE);
+        plat_gpu_kick();
+        uint32_t mine = 0;
+        for (;;) {
+            uint32_t s = __atomic_load_n(&seg_claim, __ATOMIC_ACQUIRE);
+            const uint32_t lo = s & 0xFF, hi = (s >> 8) & 0xFF;
+            if (lo >= hi) break;
+            if (!__atomic_compare_exchange_n(&seg_claim, &s, s + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                continue;
+            seg_band(seg_list[lo]);
+            mine++;
+        }
+        /* the helper's bands: done, or one in flight (it may have been
+         * preempted by the game mid-band: lift it above the game) */
+        const uint32_t theirs = (uint32_t)nb - mine;
+        if (__atomic_load_n(&seg_done, __ATOMIC_ACQUIRE) != theirs) {
+            const uint64_t t0 = plat_time_us();
+            plat_gpu_boost_helper(1);
+            uint32_t spins = 0;
+            int warned = 0;
+            while (__atomic_load_n(&seg_done, __ATOMIC_ACQUIRE) != theirs) {
+                if (!warned && (++spins & 0xFFFF) == 0 && plat_time_us() - t0 > 2000000) {
+                    RT_LOG("gpu: waiting 2 s for the helper's band");
+                    warned = 1;
+                }
+            }
+            plat_gpu_boost_helper(0);
+            g_rt_gpu_wait_us[1] += plat_time_us() - t0;
+        }
+        g_rt_gpu_bands[0] += theirs;
+        g_rt_gpu_bands[1] += mine;
+    }
+    seg_n = seg_prims = seg_mask = 0;
+    box_clear(&seg_wr);
+    box_clear(&seg_rd);
+    g_rt_gpu_barriers++;
+    ds_apply(&ds); /* (VRAM moves and transfers run on the worker's state) */
+    Draw_SetBand(0, VRAM_H - 1);
+}
+
+/* a drawing command into the segment */
+static void seg_add(const uint32_t* cmd, int len) {
+    const uint32_t c = cmd[0] >> 24;
+    const int state = c >= 0xE1 && c <= 0xE6;
+    Box wr, tx, cl;
+    uint32_t bits = ~0u;
+    if (!state) {
+        if (!cmd_extent(cmd, len, &wr, &tx, &cl)) return; /* draws nothing */
+        if (box_hit(&tx, &seg_wr) || box_hit(&cl, &seg_wr) || box_hit(&wr, &seg_rd)) {
+            g_rt_gpu_hazards++;
+            seg_flush();
+        }
+        bits = band_bits(wr.y0, wr.y1);
+    }
+    if (seg_n + 2 + (uint32_t)len > SEG_WORDS) seg_flush();
+    if (!seg_n) seg_s0 = ds;
+    uint32_t* e = seg + seg_n;
+    e[0] = (uint32_t)len;
+    e[1] = bits;
+    for (int i = 0; i < len; i++) e[2 + i] = cmd[i];
+    seg_n += 2 + (uint32_t)len;
+    if (state) {
+        ds_update(cmd[0]);
+        return;
+    }
+    seg_mask |= bits;
+    seg_prims++;
+    box_add(&seg_wr, &wr);
+    box_add(&seg_rd, &tx);
+    box_add(&seg_rd, &cl);
+}
+
+/* the helper (rt_gpu_worker_n(stop, 0) with rt_gpu_set_async(2)): bands
+ * from the back of each segment's list, until stopped */
+static void helper_run(volatile int* stop) {
+    while (!*stop) {
+        uint32_t s = __atomic_load_n(&seg_claim, __ATOMIC_ACQUIRE);
+        const uint32_t lo = s & 0xFF, hi = (s >> 8) & 0xFF;
+        if (lo >= hi) {
+            plat_gpu_idle();
+            continue;
+        }
+        if (!__atomic_compare_exchange_n(&seg_claim, &s, s - 0x100, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            continue;
+        seg_band(seg_list[hi - 1]);
+        __atomic_add_fetch(&seg_done, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static inline void draw(const uint32_t* cmd, int len) {
+    if (helper_on) seg_add(cmd, len);
+    else draw_cmd(cmd, len);
+}
+
 static void draw_line(uint32_t c0, uint32_t xy0, uint32_t c1, uint32_t xy1, int semi) {
-    u_long pk[4];
-    pk[0] = (u_long)((c0 & 0xFFFFFF) | ((0x50u | (semi ? 2 : 0)) << 24));
+    uint32_t pk[4];
+    pk[0] = (c0 & 0xFFFFFF) | ((0x50u | (semi ? 2 : 0)) << 24);
     pk[1] = xy0;
     pk[2] = c1 & 0xFFFFFF;
     pk[3] = xy1;
-    Draw_PushPrim(pk, 4);
-}
-
-/* A textured primitive whose texture page overlaps the draw area samples
- * pixels this frame is drawing: with two workers, both must have drawn
- * everything before it. Decided from the stream alone, so both agree. */
-static int samples_draw_area(const Parser* p, uint32_t tpage) {
-    const int px = (int)(tpage & 0xF) * 64, py = (int)((tpage >> 4) & 1) * 256;
-    const int bpp = (tpage >> 7) & 3;
-    const int w = bpp == 0 ? 64 : bpp == 1 ? 128 : 256;
-    return px + w > p->ax0 && px <= p->ax1 && py + 256 > p->ay0 && py <= p->ay1;
+    draw(pk, 4);
 }
 
 /* rt_set_gpu_trace(n): log the state commands of frame n, with the number of
@@ -379,7 +710,7 @@ static int samples_draw_area(const Parser* p, uint32_t tpage) {
 static uint32_t trace_frame = 0xFFFFFFFFu, trace_prims;
 void rt_set_gpu_trace(uint32_t frame) { trace_frame = frame; }
 static void trace_packet(const Parser* p, uint32_t c) {
-    if (rt_frame_count() != trace_frame || !is_lead()) return;
+    if (rt_frame_count() != trace_frame) return;
     if (c >= 0x20 && c < 0x80) {
         if (trace_prims++ < 6 && c < 0x40) {
             printf("[gpu] f%u prim", (unsigned)trace_frame);
@@ -457,46 +788,33 @@ static void exec_packet_(Parser* p) {
             }
             fs_drew = 1;
         }
-        if (nworkers == 2 && (c & 4)) {
-            /* polygons carry their texpage in the second texcoord word */
-            uint32_t tp = c < 0x40 ? cmd[(c & 0x10) ? 5 : 4] >> 16 : p->tpage;
-            if (samples_draw_area(p, tp)) { if (is_lead()) g_bar_why[0]++; gpu_barrier(); }
-        }
-        u_long pk[16];
-        for (int i = 0; i < p->cmd_len; i++) pk[i] = cmd[i];
-        Draw_PushPrim(pk, p->cmd_len);
+        draw(cmd, p->cmd_len);
         return;
     }
-    if (c == 0x02) { /* fill: ignores draw area, offset and mask; band-clipped */
-        RECT r;
-        r.x = (short)(cmd[1] & 0x3F0);
-        r.y = (short)((cmd[1] >> 16) & 0x1FF);
-        r.w = (short)(((cmd[2] & 0x3FF) + 15) & ~15);
-        r.h = (short)((cmd[2] >> 16) & 0x1FF);
-        if (fs_max && fs_skipping && nworkers == 1) {
+    if (c == 0x02) { /* fill */
+        if (fs_max && fs_skipping) {
             /* a dropped frame's clear of a display buffer: dropped with it */
+            const int x = (int)(cmd[1] & 0x3F0), y = (int)((cmd[1] >> 16) & 0x1FF);
+            const int w = (int)(((cmd[2] & 0x3FF) + 15) & ~15u), h = (int)((cmd[2] >> 16) & 0x1FF);
             for (int i = 0; i < FS_BUFS; i++) {
                 FsBuf* f = &fs_buf[i];
-                if (f->shown && r.x >= f->x0 && r.x + r.w - 1 <= f->x1 && r.y >= f->y0 &&
-                    r.y + r.h - 1 <= f->y1) {
+                if (f->shown && x >= f->x0 && x + w - 1 <= f->x1 && y >= f->y0 && y + h - 1 <= f->y1) {
                     f->stale = fs_dropped = 1;
                     return;
                 }
             }
         }
-        Draw_ClearImage(&r, cmd[0] & 0xFF, (cmd[0] >> 8) & 0xFF, (cmd[0] >> 16) & 0xFF);
+        draw(cmd, 3);
         return;
     }
-    if (c >= 0x80 && c < 0xA0) { /* VRAM -> VRAM: one worker, the rows of both */
+    if (c >= 0x80 && c < 0xA0) { /* VRAM -> VRAM: after everything before it */
         RECT r;
         r.x = (short)(cmd[1] & 0x3FF);
         r.y = (short)((cmd[1] >> 16) & 0x1FF);
         r.w = (short)(cmd[3] & 0x3FF ? cmd[3] & 0x3FF : 0x400);
         r.h = (short)((cmd[3] >> 16) & 0x1FF ? (cmd[3] >> 16) & 0x1FF : 0x200);
-        if (is_lead()) g_bar_why[2]++;
-        gpu_barrier();
-        if (is_lead()) Draw_MoveImage(&r, cmd[2] & 0x3FF, (cmd[2] >> 16) & 0x1FF);
-        gpu_barrier();
+        seg_flush();
+        Draw_MoveImage(&r, cmd[2] & 0x3FF, (cmd[2] >> 16) & 0x1FF);
         return;
     }
     if (c >= 0xA0 && c < 0xE0) {
@@ -507,16 +825,13 @@ static void exec_packet_(Parser* p) {
         r->h = (short)((((cmd[2] >> 16) & 0xFFFF) - 1) & 0x1FF) + 1;
         p->xfer_words = ((uint32_t)r->w * r->h + 1) / 2;
         p->xfer_pos = 0;
+        seg_flush(); /* (a transfer runs after everything before it) */
         if (c < 0xC0) {
             p->xfer_in = 1;
         } else {
-            gpu_barrier();
-            if (is_lead()) {
-                Draw_StoreImage(r, (u_long*)xfer_buf);
-                if ((r->w * r->h) & 1) xfer_buf[r->w * r->h] = 0;
-                p->xfer_out = 1;
-            }
-            gpu_barrier();
+            Draw_StoreImage(r, (u_long*)xfer_buf);
+            if ((r->w * r->h) & 1) xfer_buf[r->w * r->h] = 0;
+            p->xfer_out = 1;
         }
         return;
     }
@@ -524,28 +839,20 @@ static void exec_packet_(Parser* p) {
     case 0xE1:
         p->stat_draw = (p->stat_draw & ~0x7FFu) | (cmd[0] & 0x7FF);
         p->tpage = cmd[0] & 0xFFFF;
-        {
-            uint32_t w = cmd[0];
-            Draw_SetTexpageMode((ParamDrawTexpageMode*)&w);
-        }
         break;
     case 0xE2:
         p->e2 = cmd[0] & 0xFFFFF;
-        Draw_SetTextureWindowE2(p->e2);
         break;
     case 0xE3:
         p->e3 = cmd[0] & 0xFFFFF;
         p->ax0 = p->e3 & 0x3FF;
         p->ay0 = (p->e3 >> 10) & 0x1FF;
         if (fs_max) fs_area_start(p->ax0, p->ay0);
-        Draw_SetAreaStart(p->ax0, p->ay0);
-        apply_band(p);
         break;
     case 0xE4:
         p->e4 = cmd[0] & 0xFFFFF;
         p->ax1 = p->e4 & 0x3FF;
         p->ay1 = (p->e4 >> 10) & 0x1FF;
-        Draw_SetAreaEnd(p->ax1, p->ay1);
         if (fs_max && fs_cur >= 0) {
             fs_buf[fs_cur].x1 = p->ax1;
             fs_buf[fs_cur].y1 = p->ay1;
@@ -553,37 +860,25 @@ static void exec_packet_(Parser* p) {
         break;
     case 0xE5:
         p->e5 = cmd[0] & 0x3FFFFF;
-        Draw_SetOffset(s11v(p->e5), s11v(p->e5 >> 11));
         break;
     case 0xE6:
         p->stat_draw = (p->stat_draw & ~0x1800u) | ((cmd[0] & 3) << 11);
-        Draw_SetMask(cmd[0] & 1, (cmd[0] >> 1) & 1);
         break;
     default:
-        break; /* 00 nop, 01 cache, 1F irq, E0/E7 */
+        return; /* 00 nop, 01 cache, 1F irq, E0/E7 */
     }
+    draw(cmd, 1);
 }
 
 static void gp0_exec(Parser* p, uint32_t w) {
     if (p->xfer_in) {
-        const int lead = is_lead();
-        if (lead) {
-            xfer_buf[2 * p->xfer_pos] = (uint16_t)w;
-            xfer_buf[2 * p->xfer_pos + 1] = (uint16_t)(w >> 16);
-        }
+        xfer_buf[2 * p->xfer_pos] = (uint16_t)w;
+        xfer_buf[2 * p->xfer_pos + 1] = (uint16_t)(w >> 16);
         if (++p->xfer_pos >= p->xfer_words) {
             p->xfer_in = 0;
-            /* one worker writes it, and nobody draws past it before then:
-             * it may be a texture the other band's next primitive reads, or
-             * a picture the other worker is about to draw over */
-            if (lead) g_bar_why[1]++;
-            gpu_barrier();
-            if (lead) {
-                uint64_t t0 = timing_packets ? plat_time_us() : 0;
-                Draw_LoadImage(&p->xfer_rect, (u_long*)xfer_buf);
-                if (timing_packets) g_rt_prof.gpu += plat_time_us() - t0;
-            }
-            gpu_barrier();
+            uint64_t t0 = timing_packets ? plat_time_us() : 0;
+            Draw_LoadImage(&p->xfer_rect, (u_long*)xfer_buf);
+            if (timing_packets) g_rt_prof.gpu += plat_time_us() - t0;
         }
         return;
     }
@@ -676,10 +971,10 @@ static void gp1_display(uint32_t w) {
 /* ---- the GPU on other threads (rt_gpu_set_async) ----
  * The real GPU works through its command FIFO while the CPU runs on; here
  * the CPU's thread queues GP0 words (and the drawing half of GP1) in a ring,
- * and one or two workers execute them on the other cores. A vblank marker
- * in the ring presents the display after exactly the drawing queued before
- * it. Reads of GPU state that depend on the drawing (GPUREAD, VRAM -> CPU)
- * wait for the ring to drain.
+ * and a worker on the other core executes them (with a helper, see the
+ * segments above). A vblank marker in the ring presents the display after
+ * exactly the drawing queued before it. Reads of GPU state that depend on
+ * the drawing (GPUREAD, VRAM -> CPU) wait for the ring to drain.
  * An entry is a kind word (the low byte; the rest is the kind's) and a
  * value, or for Q_GP0N, n GP0 words straight after it (kind | n << 8): a
  * DMA packet goes in as one copy. */
@@ -688,21 +983,14 @@ enum { Q_GP0, Q_GP1, Q_VBLANK, Q_GP0N };
 
 void rt_gpu_set_async(int n) {
     async_on = n > 0;
-    nworkers = n;
+    helper_on = n > 1;
 }
 
 #define KICK_BATCH 256u /* words */
 static inline uint32_t ring_load(uint32_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
-static inline uint32_t ring_tail(void) {
-    uint32_t a = ring_load(&ring_r[1]);
-    if (nworkers == 2) {
-        uint32_t b = ring_load(&ring_r[0]);
-        if ((int32_t)(b - a) < 0) a = b;
-    }
-    return a;
-}
+static inline uint32_t ring_tail(void) { return ring_load(&ring_r); }
 
-/* room for n more words, waiting for the workers if the ring is full */
+/* room for n more words, waiting for the worker if the ring is full */
 static inline void ring_room(uint32_t w, uint32_t n) {
     if (w + n - ring_tail() > RING_WORDS) {
         plat_gpu_kick();
@@ -716,14 +1004,11 @@ static inline void ring_room(uint32_t w, uint32_t n) {
 /* publish the words up to w + n; a worker that ran dry is woken once a
  * batch has built up (or at the vblank, a drain, a full queue; it also
  * looks again every tick): a wake per word cost the board a context switch
- * per word, and the second worker preempts the game on its core */
+ * per word */
 static inline void ring_publish(uint32_t w, uint32_t n) {
     __atomic_store_n(&ring_w, w + n, __ATOMIC_RELEASE);
-    const uint32_t r1 = ring_load(&ring_r[1]);
-    if ((w - r1 < KICK_BATCH && w + n - r1 >= KICK_BATCH) ||
-        (nworkers == 2 && w - ring_load(&ring_r[0]) < KICK_BATCH &&
-         w + n - ring_load(&ring_r[0]) >= KICK_BATCH))
-        plat_gpu_kick();
+    const uint32_t r = ring_load(&ring_r);
+    if (w - r < KICK_BATCH && w + n - r >= KICK_BATCH) plat_gpu_kick();
 }
 
 static void ring_push(uint32_t kind, uint32_t v) {
@@ -746,81 +1031,81 @@ static void gpu_drain(void) {
     }
 }
 
-/* the vblank marker: both workers have drawn everything before it; the lead
- * moves the split and presents while the other waits */
+/* the vblank marker: everything before it drawn, present */
 static void vblank_marker(uint32_t kind, uint32_t v) {
-    if (is_lead()) {
-        g_bar_why[3]++;
-        if (getenv("RT_BARLOG") && g_bar_why[3] % 60 == 0)
-            printf("[gpu] barriers: feedback %u load %u move %u vblank %u\n", g_bar_why[0], g_bar_why[1], g_bar_why[2], g_bar_why[3]);
+    seg_flush();
+    static uint32_t vbls, last_bands[2];
+    if (++vbls % 60 == 0) { /* the helper's share of the last second's bands */
+        const uint32_t h = g_rt_gpu_bands[0] - last_bands[0], w = g_rt_gpu_bands[1] - last_bands[1];
+        g_rt_gpu_split = h + w ? h * 100 / (h + w) : 0;
+        last_bands[0] = g_rt_gpu_bands[0];
+        last_bands[1] = g_rt_gpu_bands[1];
+        if (getenv("RT_SEGLOG"))
+            printf("[gpu] vblank %u: segments %u, hazards %u, bands helper %u worker %u, waited %llu us\n",
+                   (unsigned)vbls, (unsigned)g_rt_gpu_barriers, (unsigned)g_rt_gpu_hazards,
+                   (unsigned)g_rt_gpu_bands[0], (unsigned)g_rt_gpu_bands[1],
+                   (unsigned long long)g_rt_gpu_wait_us[1]);
     }
-    barrier_(0); /* (the vblank's waits are outside the busy spells) */
-    if (is_lead()) {
-        if (nworkers == 2) {
-            const int64_t w1 = (int64_t)busy_us[1] - (int64_t)wait_us[1];
-            const int64_t w0 = (int64_t)busy_us[0] - (int64_t)wait_us[0];
-            if (w1 > w0 + 1000 && split > 16) split -= 4;
-            else if (w0 > w1 + 1000 && split < 232) split += 4;
-            busy_us[0] = busy_us[1] = wait_us[0] = wait_us[1] = 0;
-            g_rt_gpu_split = (uint32_t)split;
-        }
-        RtDisplay d;
-        d.x = (int)(v & 0x3FF);
-        d.y = (int)((v >> 10) & 0x1FF);
-        d.w = (int)((v >> 19) & 0x3FF);
-        d.h = (v >> 29) & 1 ? 480 : 240;
-        d.rgb24 = (int)((v >> 30) & 1);
-        d.enabled = (int)((v >> 31) & 1);
-        d.top = (int)((kind >> 8) & 0x3FF);
-        d.lines = (int)((kind >> 20) & 0x3FF);
-        d.stale = 0;
-        if (fs_max && nworkers == 1) {
-            /* the draw areas the display starts in */
-            for (int i = 0; i < FS_BUFS; i++) {
-                FsBuf* f = &fs_buf[i];
-                if (d.x >= f->x0 && d.x <= f->x1 && d.y >= f->y0 && d.y <= f->y1) {
-                    f->shown = 1;
-                    d.stale |= f->stale;
-                }
+    RtDisplay d;
+    d.x = (int)(v & 0x3FF);
+    d.y = (int)((v >> 10) & 0x1FF);
+    d.w = (int)((v >> 19) & 0x3FF);
+    d.h = (v >> 29) & 1 ? 480 : 240;
+    d.rgb24 = (int)((v >> 30) & 1);
+    d.enabled = (int)((v >> 31) & 1);
+    d.top = (int)((kind >> 8) & 0x3FF);
+    d.lines = (int)((kind >> 20) & 0x3FF);
+    d.stale = 0;
+    if (fs_max) {
+        /* the draw areas the display starts in */
+        for (int i = 0; i < FS_BUFS; i++) {
+            FsBuf* f = &fs_buf[i];
+            if (d.x >= f->x0 && d.x <= f->x1 && d.y >= f->y0 && d.y <= f->y1) {
+                f->shown = 1;
+                d.stale |= f->stale;
             }
-            /* the interval that ended: a frame dropped or drawn */
-            if (fs_dropped) {
-                fs_run++;
-                g_rt_gpu_skipped++;
-            } else if (fs_drew) {
-                fs_run = 0;
-            }
-            fs_dropped = fs_drew = 0;
-            /* the next: dropped if the game is two vblanks further on */
-            const uint32_t behind = __atomic_load_n(&vbl_queued, __ATOMIC_ACQUIRE) - ++vbl_done;
-            fs_skipping = behind >= 2 && fs_run < fs_max;
         }
-        plat_display_ready(&d);
+        /* the interval that ended: a frame dropped or drawn */
+        if (fs_dropped) {
+            fs_run++;
+            g_rt_gpu_skipped++;
+        } else if (fs_drew) {
+            fs_run = 0;
+        }
+        fs_dropped = fs_drew = 0;
+        /* the next: dropped if the game is two vblanks further on */
+        const uint32_t behind = __atomic_load_n(&vbl_queued, __ATOMIC_ACQUIRE) - ++vbl_done;
+        fs_skipping = behind >= 2 && fs_run < fs_max;
     }
-    barrier_(0);
-    apply_band(me()); /* the split may have moved */
+    plat_display_ready(&d);
 }
 
-/* idx: 1 for the lead worker (with two: the top band), 0 for the second.
- * On the board each runs on the core of the same number. */
+/* idx 1: the worker; idx 0: the helper (rt_gpu_set_async(2)). On the board
+ * each runs on the core of the same number. */
 void rt_gpu_worker_n(volatile int* stop, int idx) {
 #ifndef ESP_PLATFORM
     psyz_host_core = idx;
 #endif
     if (soft_core() != idx) RT_LOG("gpu: worker %d is on core %d", idx, soft_core());
-    Parser* p = &P[idx];
+    if (idx != 1) {
+        helper_run(stop);
+        return;
+    }
+    Parser* p = &P[1];
     uint64_t busy_since = 0;
     timing_packets = 0;
-    apply_band(p);
-    ring_r_local[idx] = ring_r[idx];
+    Draw_SetBand(0, VRAM_H - 1);
+    ring_r_local = ring_r;
+    /* the read position is published only between segments: a drained ring
+     * means drawn (gpu_drain, save states), and the words of an open
+     * segment stay the producer's to wait for */
     while (!*stop) {
-        uint32_t r = ring_r_local[idx];
+        uint32_t r = ring_r_local;
         if (r == ring_load(&ring_w)) {
-            if (ring_r[idx] != r) __atomic_store_n(&ring_r[idx], r, __ATOMIC_RELEASE);
+            seg_flush(); /* ran dry: draw what is collected */
+            if (ring_r != r) __atomic_store_n(&ring_r, r, __ATOMIC_RELEASE);
             if (busy_since) {
-                uint64_t d = plat_time_us() - busy_since;
-                busy_us[idx] += d;
-                if (idx == 1) g_rt_prof.gpu += d;
+                g_rt_prof.gpu += plat_time_us() - busy_since;
                 busy_since = 0;
             }
             if (prod_wait) plat_gpu_wake_producer();
@@ -829,8 +1114,8 @@ void rt_gpu_worker_n(volatile int* stop, int idx) {
         }
         if (!busy_since) busy_since = plat_time_us();
         /* everything queued so far, without an acquire load per entry (a
-         * fence on this core); the read position is published every 32
-         * entries and at the end (a release store is a fence too) */
+         * fence on this core); the read position is published about every
+         * 32 entries and at the end (a release store is a fence too) */
         const uint32_t end = ring_load(&ring_w);
         uint32_t since = 0, pubs = 0;
         while (r != end) {
@@ -849,26 +1134,26 @@ void rt_gpu_worker_n(volatile int* stop, int idx) {
                 } else if (kind == Q_GP1) {
                     gp1_exec(p, v);
                 } else {
-                    if (busy_since) { /* the rendezvous is not work */
-                        uint64_t d = plat_time_us() - busy_since;
-                        busy_us[idx] += d;
-                        if (idx == 1) g_rt_prof.gpu += d;
-                    }
+                    if (busy_since) /* (presenting is not drawing) */
+                        g_rt_prof.gpu += plat_time_us() - busy_since;
                     vblank_marker(kind, v);
                     busy_since = plat_time_us();
-                    __atomic_store_n(&ring_r[idx], r, __ATOMIC_RELEASE);
+                    __atomic_store_n(&ring_r, r, __ATOMIC_RELEASE);
                 }
             }
             if (since >= 32) { /* about every 32 words, and a wake every 1024 */
                 since = 0;
-                __atomic_store_n(&ring_r[idx], r, __ATOMIC_RELEASE);
+                if (!seg_n) __atomic_store_n(&ring_r, r, __ATOMIC_RELEASE);
                 if (prod_wait && (++pubs & 31) == 0) plat_gpu_wake_producer();
             }
         }
-        ring_r_local[idx] = r;
-        __atomic_store_n(&ring_r[idx], r, __ATOMIC_RELEASE);
+        ring_r_local = r;
+        if (!seg_n) __atomic_store_n(&ring_r, r, __ATOMIC_RELEASE);
         if (prod_wait) plat_gpu_wake_producer();
     }
+    /* stopped (a save state, the end): what was taken from the ring is drawn */
+    seg_flush();
+    __atomic_store_n(&ring_r, ring_r_local, __ATOMIC_RELEASE);
 }
 void rt_gpu_worker(volatile int* stop) { rt_gpu_worker_n(stop, 1); }
 
@@ -929,8 +1214,9 @@ uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
     const uint32_t* e = rec + 2 + VRAM_W * VRAM_H / 2;
     const uint32_t n = (words - (uint32_t)(e - rec)) / 2;
     uint32_t vblanks = 0;
-    const int saved = timing_packets;
+    const int saved = timing_packets, saved_helper = helper_on;
     timing_packets = 0;
+    helper_on = 0; /* (one thread draws) */
     uint64_t total = 0;
     for (int k = 0; k < reps; k++) {
         memcpy(g_rt_vram, rec + 2, VRAM_W * VRAM_H * 2);
@@ -948,6 +1234,7 @@ uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
         total += plat_time_us() - t0;
     }
     timing_packets = saved;
+    helper_on = saved_helper;
     return vblanks ? (uint32_t)(total / (uint64_t)reps / vblanks) : 0;
 }
 
