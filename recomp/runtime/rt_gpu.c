@@ -625,6 +625,27 @@ static void seg_band(int b) {
     const int rows = 1 << band_shift;
     seg_run(1u << b, b * rows, b * rows + rows - 1);
 }
+/* seg_list[lo..hi) in one pass: a triangle crossing their bands is set up
+ * once, not once per band (the bands between are empty or in the list) */
+static void seg_bands(int lo, int hi) {
+    const int rows = 1 << band_shift;
+    uint32_t bits = 0;
+    for (int i = lo; i < hi; i++) bits |= 1u << seg_list[i];
+    seg_run(bits, seg_list[lo] * rows, seg_list[hi - 1] * rows + rows - 1);
+}
+/* the helper's share of a segment's bands lately, in 1/256ths: the worker
+ * takes what the helper has not been taking as one run first */
+static uint32_t helper_share = 64;
+/* With the game keeping core 0 busy the helper takes few bands, and
+ * collecting the segments costs the worker more than the helper saves it
+ * (the cutscene: ~6% of the bands, 4% fewer frames drawn than one worker).
+ * Below this share the worker draws directly for DIRECT_VBLANKS, then
+ * collects segments again for PROBE_VBLANKS to see. */
+#define DIRECT_VBLANKS 240
+#define PROBE_VBLANKS 30
+static uint32_t helper_min_share = 31; /* ~12% */
+static int seg_mode = 1;               /* 0: drawing directly (the helper idles) */
+static uint32_t mode_vbls;
 
 /* Draws the segment (with the helper, when it is worth it) and empties it.
  * Afterwards the worker's rasterizer state is the stream's, over all rows. */
@@ -642,15 +663,28 @@ static void seg_flush(void) {
         seg_gen = (seg_gen + 1) & 0xFFFF;
         __atomic_store_n(&seg_claim, (seg_gen << 16) | ((uint32_t)nb << 8), __ATOMIC_RELEASE);
         plat_gpu_kick();
+        /* The first claim is a run of the bands the helper is not expected
+         * to take (its recent share), less one it may take if it is free:
+         * when the game keeps core 0 busy the worker draws in about two
+         * passes instead of one per band. Then a band at a time, the helper
+         * taking from the back. */
         uint32_t mine = 0;
+        int first = 1;
         for (;;) {
             uint32_t s = __atomic_load_n(&seg_claim, __ATOMIC_ACQUIRE);
             const uint32_t lo = s & 0xFF, hi = (s >> 8) & 0xFF;
             if (lo >= hi) break;
-            if (!__atomic_compare_exchange_n(&seg_claim, &s, s + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            uint32_t k = 1;
+            if (first) {
+                k = (hi - lo) * (256 - helper_share) / 256;
+                k = k > 1 ? k - 1 : 1;
+            }
+            if (!__atomic_compare_exchange_n(&seg_claim, &s, s + k, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
                 continue;
-            seg_band(seg_list[lo]);
-            mine++;
+            if (k == 1) seg_band(seg_list[lo]);
+            else seg_bands((int)lo, (int)(lo + k));
+            mine += k;
+            first = 0;
         }
         /* the helper's bands: done, or one in flight (it may have been
          * preempted by the game mid-band: lift it above the game) */
@@ -671,6 +705,7 @@ static void seg_flush(void) {
         }
         g_rt_gpu_bands[0] += theirs;
         g_rt_gpu_bands[1] += mine;
+        helper_share = (helper_share * 7 + theirs * 256 / (uint32_t)nb) / 8;
     }
     seg_n = seg_prims = seg_mask = 0;
     seg_wr.n = seg_rd.n = 0;
@@ -751,8 +786,13 @@ static void helper_run(volatile int* stop) {
 }
 
 static inline void draw(const uint32_t* cmd, int len) {
-    if (helper_on) seg_add(cmd, len);
-    else draw_cmd(cmd, len);
+    if (helper_on && seg_mode) {
+        seg_add(cmd, len);
+        return;
+    }
+    if (helper_on && (cmd[0] >> 24) >= 0xE1 && (cmd[0] >> 24) <= 0xE6)
+        ds_update(cmd[0]); /* (the next segment starts from the stream's state) */
+    draw_cmd(cmd, len);
 }
 
 static void draw_line(uint32_t c0, uint32_t xy0, uint32_t c1, uint32_t xy1, int semi) {
@@ -1041,6 +1081,7 @@ enum { Q_GP0, Q_GP1, Q_VBLANK, Q_GP0N };
 #define RING_MASK (RING_WORDS - 1)
 
 void rt_gpu_set_async(int n) {
+    if (getenv("RT_HELPER_MIN")) helper_min_share = (uint32_t)atoi(getenv("RT_HELPER_MIN")); /* (tests) */
     async_on = n > 0;
     helper_on = n > 1;
 }
@@ -1093,6 +1134,15 @@ static void gpu_drain(void) {
 /* the vblank marker: everything before it drawn, present */
 static void vblank_marker(uint32_t kind, uint32_t v) {
     seg_flush();
+    if (helper_on && ++mode_vbls >= (seg_mode ? PROBE_VBLANKS : DIRECT_VBLANKS)) {
+        mode_vbls = 0;
+        if (seg_mode) {
+            if (helper_share < helper_min_share) seg_mode = 0;
+        } else {
+            seg_mode = 1;
+            helper_share = 64;
+        }
+    }
     static uint32_t vbls, last_bands[2];
     if (++vbls % 60 == 0) { /* the helper's share of the last second's bands */
         const uint32_t h = g_rt_gpu_bands[0] - last_bands[0], w = g_rt_gpu_bands[1] - last_bands[1];
@@ -1100,8 +1150,9 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
         last_bands[0] = g_rt_gpu_bands[0];
         last_bands[1] = g_rt_gpu_bands[1];
         if (getenv("RT_SEGLOG"))
-            printf("[gpu] vblank %u: segments %u, hazards %u, bands helper %u worker %u, waited %llu us\n",
-                   (unsigned)vbls, (unsigned)g_rt_gpu_barriers, (unsigned)g_rt_gpu_hazards,
+            printf("[gpu] vblank %u (%s): segments %u, hazards %u, bands helper %u worker %u, waited %llu us\n",
+                   (unsigned)vbls, seg_mode ? "segments" : "direct", (unsigned)g_rt_gpu_barriers,
+                   (unsigned)g_rt_gpu_hazards,
                    (unsigned)g_rt_gpu_bands[0], (unsigned)g_rt_gpu_bands[1],
                    (unsigned long long)g_rt_gpu_wait_us[1]);
     }
