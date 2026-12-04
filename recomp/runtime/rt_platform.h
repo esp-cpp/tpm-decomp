@@ -104,23 +104,33 @@ void rt_pause(int on);
  * the host can; 1: no faster than real time (the board), slower when the
  * host cannot keep up. */
 void rt_set_realtime(int on);
-/* Before rt_boot: run the GPU's command stream on n other threads (1 or 2),
- * which the platform gives to rt_gpu_worker_n(&stop, idx) (returns once
- * *stop is set): idx 1 always, idx 0 too with two workers, which then draw
- * a band of rows each. On the board, worker idx must run on core idx.
- * rt_gpu_worker(&stop) is rt_gpu_worker_n(&stop, 1). */
+/* Before rt_boot: run the GPU's command stream on other threads, which the
+ * platform gives to rt_gpu_worker_n(&stop, idx) (returns once *stop is set).
+ * n = 1: one worker (idx 1) parses and draws everything. n = 2: idx 0 too, a
+ * helper: the worker collects the drawing into segments, and both draw
+ * them, a band of rows at a time, whichever is free taking the next band.
+ * On the board, worker idx must run on core idx, the helper below the game
+ * there (it should only take the time the game leaves), and
+ * plat_gpu_boost_helper(1) lifts it above the game until (0): the worker
+ * waits for a band the helper is in the middle of. plat_gpu_kick() wakes
+ * both. rt_gpu_worker(&stop) is rt_gpu_worker_n(&stop, 1). */
 void rt_gpu_set_async(int n);
 void rt_gpu_worker_n(volatile int* stop, int idx);
 void rt_gpu_worker(volatile int* stop);
-extern uint32_t g_rt_gpu_split, g_rt_gpu_barriers; /* two workers: telemetry */
-/* Frameskip, one worker only: when the game has queued two more vblanks
+void plat_gpu_boost_helper(int on);
+/* telemetry: the helper's share of the bands over the last 60 vblanks (%),
+ * segments drawn, bands drawn ([0] helper, [1] worker), segments ended by
+ * a VRAM dependency (a primitive sampling rows it draws included) */
+extern uint32_t g_rt_gpu_split, g_rt_gpu_barriers;
+extern uint32_t g_rt_gpu_bands[2], g_rt_gpu_hazards;
+/* Frameskip, with a GPU worker: when the game has queued two more vblanks
  * behind the frame the worker is about to draw, that frame's primitives into
  * the display buffers are dropped (VRAM transfers, fills, state and drawing
  * elsewhere in VRAM still run) and its buffer is presented as `stale`. At
  * most `max` frames in a row; 0 = off. g_rt_gpu_skipped counts them. */
 void rt_gpu_set_frameskip(int max);
 extern uint32_t g_rt_gpu_skipped;
-extern uint64_t g_rt_gpu_wait_us[2];
+extern uint64_t g_rt_gpu_wait_us[2]; /* [1]: the worker waiting for the helper */
 extern uint64_t g_rt_gpu_prod_wait_us; /* the CPU's thread waiting for the queue */
 
 void rt_gpu_display(RtDisplay* d);

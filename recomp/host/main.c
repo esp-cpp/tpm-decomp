@@ -44,6 +44,7 @@ void plat_sleep_us(uint32_t us) { usleep(us); }
 void plat_gpu_kick(void) {}
 void plat_gpu_idle(void) { usleep(20); }
 void plat_gpu_wake_producer(void) {}
+void plat_gpu_boost_helper(int on) { (void)on; }
 static volatile int gpu_stop;
 static void* gpu_thread(void* arg) { rt_gpu_worker_n(&gpu_stop, (int)(intptr_t)arg); return NULL; }
 void plat_pause_wait(void) {}
