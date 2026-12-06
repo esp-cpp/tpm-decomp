@@ -115,7 +115,8 @@ static uint32_t lbuf_w, lbuf_r;      /* words; the walker's / the worker's (publ
 static uint32_t list_req, list_done; /* lists handed over / walked (published) */
 static uint32_t list_addr[LIST_JOBS];
 /* the 4 KB pages of main RAM that walked lists' packets were in (bits only
- * ever set, by the walker; the game's thread reads them without ordering):
+ * ever set: the walker ORs in a walk's pages (atomically) when the walk is
+ * done or has to wait; the game's thread reads them atomically, unordered):
  * a transfer into RAM waits for the walks only if it writes one of them.
  * What this cannot see is a list in pages no earlier list used, sent but
  * not walked yet, overwritten by a transfer in the next few milliseconds:
@@ -123,7 +124,7 @@ static uint32_t list_addr[LIST_JOBS];
  * with the latest possible walks: 14164 transfers let through, none into a
  * pending list's packets). */
 static uint32_t list_pages[0x200000u / 4096u / 32u];
-static volatile int lbuf_wait;       /* the walker waits for room (the worker wakes it) */
+static int lbuf_wait;                /* the walker waits for room (the worker wakes it; atomics only) */
 static uint32_t ot_lo[4], ot_hi[4];  /* the tables the game clears (DMA6) */
 static int list_walker;              /* the platform has a walker */
 static FILE* rec_f;                  /* recording the stream (below) */
@@ -863,13 +864,23 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
 #define LIST_END 0xFFFFFFFFu
 extern uint8_t* const g_ram; /* (recomp_rt.h's; it clashes with psyz's headers) */
 
+#define PAGE_WORDS (0x200000u / 4096u / 32u)
+static void pages_publish(uint32_t* pages) {
+    for (uint32_t k = 0; k < PAGE_WORDS; k++)
+        if (pages[k]) {
+            __atomic_fetch_or(&list_pages[k], pages[k], __ATOMIC_RELAXED);
+            pages[k] = 0;
+        }
+}
+
 static void list_job(void);
-static void lbuf_room(uint32_t w, uint32_t n) {
+static void lbuf_room(uint32_t w, uint32_t n, uint32_t* pages) {
     /* the walker outruns the worker by a whole buffer: let it catch up
      * (the walker sleeps, it may share the worker's core; the worker wakes
      * it once it has made room) */
     if (w + n - __atomic_load_n(&lbuf_r, __ATOMIC_ACQUIRE) <= LBUF_WORDS) return;
     __atomic_store_n(&lbuf_w, w, __ATOMIC_RELEASE); /* what is there, for the worker */
+    pages_publish(pages);
     const uint64_t t0 = plat_time_us();
     for (;;) {
         __atomic_store_n(&lbuf_wait, 1, __ATOMIC_SEQ_CST);
@@ -877,22 +888,23 @@ static void lbuf_room(uint32_t w, uint32_t n) {
         plat_gpu_kick();
         plat_gpu_idle();
     }
-    lbuf_wait = 0;
+    __atomic_store_n(&lbuf_wait, 0, __ATOMIC_SEQ_CST);
     g_rt_prof.list_room += plat_time_us() - t0;
 }
 
 static void list_walk(uint32_t addr) {
     const uint8_t* ram = g_ram;
     uint32_t w = lbuf_w;
+    uint32_t pages[PAGE_WORDS] = {0};
     for (int guard = 0; guard < 0x40000; guard++) {
         const uint32_t hdr = *(const uint32_t*)(ram + (addr & 0x1FFFFCu));
         const uint32_t n = hdr >> 24;
         /* (the pages a transfer into RAM must not write before the walk) */
         const uint32_t p0 = (addr & 0x1FFFFCu) >> 12, p1 = ((addr + 4 * n) & 0x1FFFFCu) >> 12;
-        list_pages[p0 >> 5] |= 1u << (p0 & 31);
-        list_pages[p1 >> 5] |= 1u << (p1 & 31);
+        pages[p0 >> 5] |= 1u << (p0 & 31);
+        pages[p1 >> 5] |= 1u << (p1 & 31);
         if (n) {
-            lbuf_room(w, n + 1);
+            lbuf_room(w, n + 1, pages);
             lbuf[w & LBUF_MASK] = n;
             for (uint32_t i = 1; i <= n; i++)
                 lbuf[(w + i) & LBUF_MASK] = *(const uint32_t*)(ram + ((addr + 4 * i) & 0x1FFFFCu));
@@ -902,8 +914,9 @@ static void list_walk(uint32_t addr) {
         if (hdr & 0x800000u) break; /* 0xFFFFFF: end of list */
         addr = hdr & 0x1FFFFCu;
     }
-    lbuf_room(w, 1);
+    lbuf_room(w, 1, pages);
     lbuf[w & LBUF_MASK] = LIST_END;
+    pages_publish(pages);
     __atomic_store_n(&lbuf_w, w + 1, __ATOMIC_RELEASE);
 }
 
@@ -939,7 +952,7 @@ void gpu_list_sync_ram(uint32_t addr, uint32_t bytes) {
      * its packet buffers) */
     const uint32_t p0 = (addr & 0x1FFFFCu) >> 12, p1 = ((addr + bytes - 1) & 0x1FFFFCu) >> 12;
     int hit = p1 < p0; /* (wrapping past the end: wait) */
-    for (uint32_t p = p0; !hit && p <= p1; p++) hit = (list_pages[p >> 5] >> (p & 31)) & 1;
+    for (uint32_t p = p0; !hit && p <= p1; p++) hit = (__atomic_load_n(&list_pages[p >> 5], __ATOMIC_RELAXED) >> (p & 31)) & 1;
     if (!hit) return;
     g_rt_prof.list_ram_syncs++;
     const uint64_t t0 = plat_time_us();
@@ -957,9 +970,10 @@ int gpu_list_defer(uint32_t addr) {
     if (q - __atomic_load_n(&list_done, __ATOMIC_ACQUIRE) >= LIST_JOBS) list_wait(q - LIST_JOBS + 1);
     list_addr[q % LIST_JOBS] = addr;
     __atomic_store_n(&list_req, q + 1, __ATOMIC_RELEASE);
-    /* (the walker is under way before the worker can meet the Q_LIST) */
-    if (!plat_list_async(list_job)) list_job();
+    /* the marker first: a walk in place (no walker) can wait for the worker
+     * to make room, and the worker needs the marker to get to the list */
     ring_push(Q_LIST, 0);
+    if (!plat_list_async(list_job)) list_job();
     return 1;
 }
 
@@ -984,10 +998,7 @@ void gpu_list_cleared(uint32_t lo, uint32_t hi) {
 /* the worker's read position, published; a walker waiting for room woken */
 static void lbuf_publish(uint32_t r) {
     __atomic_store_n(&lbuf_r, r, __ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&lbuf_wait, __ATOMIC_SEQ_CST)) {
-        lbuf_wait = 0;
-        plat_list_async(list_job);
-    }
+    if (__atomic_exchange_n(&lbuf_wait, 0, __ATOMIC_SEQ_CST)) plat_list_async(list_job);
 }
 
 /* on the worker, at a Q_LIST: the next walked list from lbuf */

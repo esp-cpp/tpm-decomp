@@ -511,6 +511,8 @@ static int mdec_pump(int self) {
             else hw_dma_finish(0);
         }
         uint32_t w;
+        if (xout.on && xout.done < xout.words) /* (lists' packets there walked first) */
+            gpu_list_sync_ram(xout.addr + 4 * xout.done, 4 * (xout.words - xout.done));
         while (xout.on && xout.done < xout.words && out_word(&w)) {
             SW(0x80000000u | ((xout.addr + 4 * xout.done) & 0x1FFFFCu), w);
             xout.done++;

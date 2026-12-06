@@ -98,7 +98,8 @@ void plat_spu_wait(volatile int* busy) {
 }
 
 /* DrawOTag's lists: with --async-gpu and RT_LIST_THREAD=1, walked on a
- * thread of their own, as the board walks them on its second core */
+ * thread of their own, as the board walks them on its second core
+ * (RT_LIST_THREAD=2: deferred but walked in place, the fallback) */
 static int list_thread_on;
 static void (*list_job)(void);
 static int list_pending;
@@ -375,6 +376,7 @@ int main(int argc, char** argv) {
         pthread_t t;
         rt_gpu_set_async(async_gpu > 1 ? 2 : 1);
         const char* lt = getenv("RT_LIST_THREAD");
+        if (lt && *lt == '2' && async_gpu == 1) rt_gpu_set_list_walker(1); /* walks in place (plat_list_async: 0) */
         if (lt && *lt == '1' && async_gpu == 1) {
             pthread_t lt_thread;
             if (pthread_create(&lt_thread, NULL, list_thread, NULL) == 0) {

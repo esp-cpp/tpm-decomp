@@ -155,7 +155,6 @@ static void dma_start(int ch) {
     case 0: case 1: { /* MDEC (rt_mdec.c) */
         uint32_t bcr = dma_bcr[ch];
         words = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
-        if (ch == 1) gpu_list_sync_ram(dma_madr[1], words * 4);
         const int now = ch == 0 ? mdec_dma_in(dma_madr[0] & 0x1FFFFCu, words)
                                 : mdec_dma_out(dma_madr[1] & 0x1FFFFCu, words);
         if (!now) return; /* the MDEC completes it later */
