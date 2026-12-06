@@ -97,6 +97,36 @@ void plat_spu_wait(volatile int* busy) {
     while (__atomic_load_n(busy, __ATOMIC_ACQUIRE)) sched_yield();
 }
 
+/* DrawOTag's lists: with --async-gpu and RT_LIST_THREAD=1, walked on a
+ * thread of their own, as the board walks them on its second core */
+static int list_thread_on;
+static void (*list_job)(void);
+static int list_pending;
+static pthread_mutex_t list_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t list_cv = PTHREAD_COND_INITIALIZER;
+static void* list_thread(void* arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&list_mu);
+        while (!list_pending) pthread_cond_wait(&list_cv, &list_mu);
+        list_pending = 0;
+        void (*job)(void) = list_job;
+        pthread_mutex_unlock(&list_mu);
+        job();
+    }
+    return NULL;
+}
+int plat_list_async(void (*job)(void)) {
+    if (!list_thread_on) return 0;
+    pthread_mutex_lock(&list_mu);
+    list_job = job;
+    list_pending = 1;
+    pthread_cond_signal(&list_cv);
+    pthread_mutex_unlock(&list_mu);
+    return 1;
+}
+void plat_list_wait(void) { sched_yield(); }
+
 static void wav_header(void) {
     uint32_t data = wav_frames * 4;
     uint8_t h[44] = {'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,2,0,
@@ -254,6 +284,9 @@ void plat_display_ready(const RtDisplay* d) {
 #endif
         if (stale) printf("[host] frameskip: %u frames skipped, %u vblanks held\n", g_rt_gpu_skipped, stale);
         printf("[host] %d frames: done (vblank %u)\n", max_frames, (unsigned)rt_frame_count());
+        if (list_thread_on)
+            printf("[host] list walker: %llu us walking, the game waited %llu us\n",
+                   (unsigned long long)g_rt_prof.list, (unsigned long long)g_rt_prof.list_wait);
         fflush(stdout);
         exit(0);
     }
@@ -341,6 +374,15 @@ int main(int argc, char** argv) {
     if (async_gpu) {
         pthread_t t;
         rt_gpu_set_async(async_gpu > 1 ? 2 : 1);
+        const char* lt = getenv("RT_LIST_THREAD");
+        if (lt && *lt == '1' && async_gpu == 1) {
+            pthread_t lt_thread;
+            if (pthread_create(&lt_thread, NULL, list_thread, NULL) == 0) {
+                pthread_detach(lt_thread);
+                list_thread_on = 1;
+                rt_gpu_set_list_walker(1);
+            }
+        }
         pthread_create(&t, NULL, gpu_thread, (void*)(intptr_t)1);
         if (async_gpu > 1) pthread_create(&t, NULL, gpu_thread, (void*)(intptr_t)0);
     }

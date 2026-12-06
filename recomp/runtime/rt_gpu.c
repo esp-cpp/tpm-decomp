@@ -105,6 +105,28 @@ static uint32_t ring_w, ring_r[2]; /* words; producer / each worker (published) 
 static uint32_t ring_r_local[2];   /* each worker's own position */
 static int async_on;               /* 0: drawing on the CPU's thread; 1, 2 workers */
 static volatile int prod_wait;     /* the CPU's thread waits for ring space */
+/* DrawOTag's lists, walked on the platform's walker (gpu_list_defer): the
+ * packets go into lbuf, which the worker reads where the ring says Q_LIST */
+#define LBUF_WORDS (1u << 16)
+#define LBUF_MASK (LBUF_WORDS - 1)
+#define LIST_JOBS 8u
+static uint32_t* lbuf;
+static uint32_t lbuf_w, lbuf_r;      /* words; the walker's / the worker's (published) */
+static uint32_t list_req, list_done; /* lists handed over / walked (published) */
+static uint32_t list_addr[LIST_JOBS];
+/* the 4 KB pages of main RAM that walked lists' packets were in (bits only
+ * ever set, by the walker; the game's thread reads them without ordering):
+ * a transfer into RAM waits for the walks only if it writes one of them.
+ * What this cannot see is a list in pages no earlier list used, sent but
+ * not walked yet, overwritten by a transfer in the next few milliseconds:
+ * in TPM the packet buffers stay where they are (host model over the bench
+ * with the latest possible walks: 14164 transfers let through, none into a
+ * pending list's packets). */
+static uint32_t list_pages[0x200000u / 4096u / 32u];
+static volatile int lbuf_wait;       /* the walker waits for room (the worker wakes it) */
+static uint32_t ot_lo[4], ot_hi[4];  /* the tables the game clears (DMA6) */
+static int list_walker;              /* the platform has a walker */
+static FILE* rec_f;                  /* recording the stream (below) */
 uint64_t g_rt_gpu_prod_wait_us;    /* ... and its time doing so (benchmarks) */
 
 typedef struct {
@@ -240,7 +262,12 @@ int gpu_alloc(void) {
     }
 #endif
     if (async_on && !ring) ring = (uint32_t*)plat_alloc(RING_WORDS * sizeof(uint32_t));
+    if (async_on && list_walker && !lbuf) lbuf = (uint32_t*)plat_alloc(LBUF_WORDS * sizeof(uint32_t));
     ring_w = ring_r[0] = ring_r[1] = 0;
+    lbuf_w = lbuf_r = list_req = list_done = 0;
+    memset(list_pages, 0, sizeof list_pages);
+    memset(ot_lo, 0, sizeof ot_lo);
+    memset(ot_hi, 0, sizeof ot_hi);
     vbl_queued = vbl_done = 0;
     fs_skipping = fs_run = fs_dropped = fs_drew = 0;
     fs_reset();
@@ -252,7 +279,8 @@ uint32_t gpu_mem_bytes(int* count) {
     uint32_t n = VRAM_W * VRAM_H * 2;              /* VRAM */
     n += VRAM_W * VRAM_H * 2 + 4;                  /* transfers */
     n += RING_WORDS * sizeof(uint32_t);            /* the async queue (if any) */
-    *count += 3;
+    n += LBUF_WORDS * sizeof(uint32_t);            /* the walked lists (if any) */
+    *count += 4;
 #ifdef SOFT_TILED_TEX
     n += VRAM_W * VRAM_H * 2;                      /* the tiled texture shadow */
     *count += 1;
@@ -287,7 +315,11 @@ void rt_snap_restored(void) {
 }
 static inline uint32_t ring_tail(void);
 /* the GPU queue holds nothing (the workers drained it) */
-int rt_gpu_queue_empty(void) { return !async_on || !ring || ring_tail() == ring_w; }
+int rt_gpu_queue_empty(void) {
+    return !async_on || !ring ||
+           (ring_tail() == ring_w && __atomic_load_n(&list_done, __ATOMIC_ACQUIRE) == list_req &&
+            __atomic_load_n(&lbuf_r, __ATOMIC_ACQUIRE) == lbuf_w);
+}
 /* plat_alloc'd ranges a state need not hold right now: the queue once it is
  * empty, and the transfer buffer past the transfer in progress (if any) */
 int rt_snap_dead(void** ptr, uint32_t* size, int max) {
@@ -295,6 +327,10 @@ int rt_snap_dead(void** ptr, uint32_t* size, int max) {
     if (ring && rt_gpu_queue_empty() && n < max) {
         ptr[n] = ring;
         size[n++] = RING_WORDS * sizeof(uint32_t);
+        if (lbuf && n < max) {
+            ptr[n] = lbuf;
+            size[n++] = LBUF_WORDS * sizeof(uint32_t);
+        }
     }
     uint32_t live = 0;
     for (int i = 0; i < 2; i++)
@@ -314,6 +350,8 @@ void gpu_free(void) {
     gpu_drain();
     plat_free(ring);
     ring = NULL;
+    plat_free(lbuf);
+    lbuf = NULL;
 #ifdef SOFT_TILED_TEX
     {
         void** ts = Draw_TiledSlot(); /* (plat_alloc's, not the caches' own) */
@@ -683,13 +721,14 @@ static void gp1_display(uint32_t w) {
  * An entry is a kind word (the low byte; the rest is the kind's) and a
  * value, or for Q_GP0N, n GP0 words straight after it (kind | n << 8): a
  * DMA packet goes in as one copy. */
-enum { Q_GP0, Q_GP1, Q_VBLANK, Q_GP0N };
+enum { Q_GP0, Q_GP1, Q_VBLANK, Q_GP0N, Q_LIST };
 #define RING_MASK (RING_WORDS - 1)
 
 void rt_gpu_set_async(int n) {
     async_on = n > 0;
     nworkers = n;
 }
+void rt_gpu_set_list_walker(int on) { list_walker = on; }
 
 #define KICK_BATCH 256u /* words */
 static inline uint32_t ring_load(uint32_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
@@ -736,6 +775,7 @@ static void ring_push(uint32_t kind, uint32_t v) {
 
 static void gpu_drain(void) {
     if (!async_on || !ring) return;
+    gpu_list_sync();
     plat_gpu_kick();
     if (ring_tail() != ring_w) {
         prod_wait = 1;
@@ -801,6 +841,178 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
     apply_band(me()); /* the split may have moved */
 }
 
+/* ---- DrawOTag's lists on the walker ----
+ * A linked-list DMA (the ordering table and the packets it chains, all in
+ * main RAM) costs the game's thread a walk and a copy of every packet. With
+ * a walker (rt_gpu_set_list_walker), a list that starts in one of the
+ * tables the game clears with DMA6 is handed over instead: its address goes
+ * to the walker, a Q_LIST entry into the ring, and the game runs on as if
+ * the transfer were done (it is, as far as it can tell: the DMA completes
+ * at once either way). The walker copies the packets into lbuf; the worker,
+ * at the Q_LIST, draws them from there. So the drawing is in the same
+ * order, and the same, as long as nothing writes the list before the walker
+ * has read it. The game rebuilds a table, and the packets it chains, only
+ * after clearing it (DMA6, which waits here for the walks of the lists in
+ * it: a vblank of the game's time after the send, ~3 ms of walking). A
+ * transfer into RAM waits for the walks only if it writes a page walked
+ * packets were in (the game keeps its packet buffers; CD sectors land
+ * elsewhere), a VRAM read or a drain always. A short list outside the
+ * tables (a packet the game rewrites at once) is walked at once, as before.
+ * Over the in-game bench (vblanks 1000..4600 unpaced) the game's thread
+ * takes 56.1 s instead of 58.6. */
+#define LIST_END 0xFFFFFFFFu
+extern uint8_t* const g_ram; /* (recomp_rt.h's; it clashes with psyz's headers) */
+
+static void list_job(void);
+static void lbuf_room(uint32_t w, uint32_t n) {
+    /* the walker outruns the worker by a whole buffer: let it catch up
+     * (the walker sleeps, it may share the worker's core; the worker wakes
+     * it once it has made room) */
+    if (w + n - __atomic_load_n(&lbuf_r, __ATOMIC_ACQUIRE) <= LBUF_WORDS) return;
+    __atomic_store_n(&lbuf_w, w, __ATOMIC_RELEASE); /* what is there, for the worker */
+    const uint64_t t0 = plat_time_us();
+    for (;;) {
+        __atomic_store_n(&lbuf_wait, 1, __ATOMIC_SEQ_CST);
+        if (w + n - __atomic_load_n(&lbuf_r, __ATOMIC_SEQ_CST) <= LBUF_WORDS) break;
+        plat_gpu_kick();
+        plat_gpu_idle();
+    }
+    lbuf_wait = 0;
+    g_rt_prof.list_room += plat_time_us() - t0;
+}
+
+static void list_walk(uint32_t addr) {
+    const uint8_t* ram = g_ram;
+    uint32_t w = lbuf_w;
+    for (int guard = 0; guard < 0x40000; guard++) {
+        const uint32_t hdr = *(const uint32_t*)(ram + (addr & 0x1FFFFCu));
+        const uint32_t n = hdr >> 24;
+        /* (the pages a transfer into RAM must not write before the walk) */
+        const uint32_t p0 = (addr & 0x1FFFFCu) >> 12, p1 = ((addr + 4 * n) & 0x1FFFFCu) >> 12;
+        list_pages[p0 >> 5] |= 1u << (p0 & 31);
+        list_pages[p1 >> 5] |= 1u << (p1 & 31);
+        if (n) {
+            lbuf_room(w, n + 1);
+            lbuf[w & LBUF_MASK] = n;
+            for (uint32_t i = 1; i <= n; i++)
+                lbuf[(w + i) & LBUF_MASK] = *(const uint32_t*)(ram + ((addr + 4 * i) & 0x1FFFFCu));
+            w += n + 1; /* (published at the end, or when the walker has to wait: it
+                         * outranks the worker, which cannot run meanwhile) */
+        }
+        if (hdr & 0x800000u) break; /* 0xFFFFFF: end of list */
+        addr = hdr & 0x1FFFFCu;
+    }
+    lbuf_room(w, 1);
+    lbuf[w & LBUF_MASK] = LIST_END;
+    __atomic_store_n(&lbuf_w, w + 1, __ATOMIC_RELEASE);
+}
+
+/* on the walker: every list handed over so far */
+static void list_job(void) {
+    const uint64_t t0 = plat_time_us();
+    uint32_t i;
+    while ((i = __atomic_load_n(&list_done, __ATOMIC_RELAXED)) != __atomic_load_n(&list_req, __ATOMIC_ACQUIRE)) {
+        list_walk(list_addr[i % LIST_JOBS]);
+        g_rt_prof.lists++;
+        __atomic_store_n(&list_done, i + 1, __ATOMIC_RELEASE);
+        plat_gpu_kick();
+    }
+    g_rt_prof.list += plat_time_us() - t0;
+}
+
+/* the walks up to list number `target` are done */
+static void list_wait(uint32_t target) {
+    if ((int32_t)(__atomic_load_n(&list_done, __ATOMIC_ACQUIRE) - target) >= 0) return;
+    const uint64_t t0 = plat_time_us();
+    while ((int32_t)(__atomic_load_n(&list_done, __ATOMIC_ACQUIRE) - target) < 0) plat_list_wait();
+    g_rt_prof.list_wait += plat_time_us() - t0;
+    g_rt_prof.list_waits++;
+}
+
+void gpu_list_sync(void) {
+    if (list_req != __atomic_load_n(&list_done, __ATOMIC_ACQUIRE)) list_wait(list_req);
+}
+void gpu_list_sync_ram(uint32_t addr, uint32_t bytes) {
+    if (list_req == __atomic_load_n(&list_done, __ATOMIC_ACQUIRE) || !bytes) return;
+    /* only into pages packets were walked from (a list sent but not yet
+     * walked uses the pages its table's earlier lists did: the game keeps
+     * its packet buffers) */
+    const uint32_t p0 = (addr & 0x1FFFFCu) >> 12, p1 = ((addr + bytes - 1) & 0x1FFFFCu) >> 12;
+    int hit = p1 < p0; /* (wrapping past the end: wait) */
+    for (uint32_t p = p0; !hit && p <= p1; p++) hit = (list_pages[p >> 5] >> (p & 31)) & 1;
+    if (!hit) return;
+    g_rt_prof.list_ram_syncs++;
+    const uint64_t t0 = plat_time_us();
+    list_wait(list_req);
+    g_rt_prof.list_wait_ram += plat_time_us() - t0;
+}
+
+int gpu_list_defer(uint32_t addr) {
+    if (!list_walker || !lbuf || !async_on || !ring || nworkers != 1 || rec_f) return 0;
+    int in = 0;
+    for (int i = 0; i < 4; i++)
+        if (ot_hi[i] && addr >= ot_lo[i] && addr <= ot_hi[i]) in = 1;
+    if (!in) return 0;
+    const uint32_t q = list_req;
+    if (q - __atomic_load_n(&list_done, __ATOMIC_ACQUIRE) >= LIST_JOBS) list_wait(q - LIST_JOBS + 1);
+    list_addr[q % LIST_JOBS] = addr;
+    __atomic_store_n(&list_req, q + 1, __ATOMIC_RELEASE);
+    /* (the walker is under way before the worker can meet the Q_LIST) */
+    if (!plat_list_async(list_job)) list_job();
+    ring_push(Q_LIST, 0);
+    return 1;
+}
+
+void gpu_list_cleared(uint32_t lo, uint32_t hi) {
+    /* the walks of the lists in this table, before the game rebuilds it
+     * (and the packets the table chains: TPM rewrites those after this
+     * clear, it keeps one set per table in game) */
+    const uint32_t done = __atomic_load_n(&list_done, __ATOMIC_ACQUIRE);
+    uint32_t need = done;
+    for (uint32_t i = done; i != list_req; i++)
+        if (list_addr[i % LIST_JOBS] >= lo && list_addr[i % LIST_JOBS] <= hi) need = i + 1;
+    if (need != done) list_wait(need);
+    /* remembered (the latest four) */
+    for (int i = 0; i < 4; i++)
+        if (ot_lo[i] == lo && ot_hi[i] == hi) return;
+    memmove(ot_lo + 1, ot_lo, 3 * sizeof *ot_lo);
+    memmove(ot_hi + 1, ot_hi, 3 * sizeof *ot_hi);
+    ot_lo[0] = lo;
+    ot_hi[0] = hi;
+}
+
+/* the worker's read position, published; a walker waiting for room woken */
+static void lbuf_publish(uint32_t r) {
+    __atomic_store_n(&lbuf_r, r, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&lbuf_wait, __ATOMIC_SEQ_CST)) {
+        lbuf_wait = 0;
+        plat_list_async(list_job);
+    }
+}
+
+/* on the worker, at a Q_LIST: the next walked list from lbuf */
+static void list_draw(Parser* p) {
+    uint32_t r = lbuf_r;
+    for (;;) {
+        const uint32_t end = __atomic_load_n(&lbuf_w, __ATOMIC_ACQUIRE);
+        if (r == end) { /* the walker is behind (it seldom is: it outranks this) */
+            __atomic_store_n(&lbuf_r, r, __ATOMIC_RELEASE);
+            plat_gpu_idle();
+            continue;
+        }
+        while (r != end) {
+            const uint32_t n = lbuf[r & LBUF_MASK];
+            if (n == LIST_END) {
+                lbuf_publish(r + 1);
+                return;
+            }
+            for (uint32_t k = 1; k <= n; k++) gp0_exec(p, lbuf[(r + k) & LBUF_MASK]);
+            r += n + 1;
+        }
+        lbuf_publish(r);
+    }
+}
+
 /* idx: 1 for the lead worker (with two: the top band), 0 for the second.
  * On the board each runs on the core of the same number. */
 void rt_gpu_worker_n(volatile int* stop, int idx) {
@@ -848,6 +1060,8 @@ void rt_gpu_worker_n(volatile int* stop, int idx) {
                     gp0_exec(p, v);
                 } else if (kind == Q_GP1) {
                     gp1_exec(p, v);
+                } else if (kind == Q_LIST) {
+                    list_draw(p);
                 } else {
                     if (busy_since) { /* the rendezvous is not work */
                         uint64_t d = plat_time_us() - busy_since;
@@ -874,8 +1088,8 @@ void rt_gpu_worker(volatile int* stop) { rt_gpu_worker_n(stop, 1); }
 
 /* ---- recording the command stream (rt_gpu_record) and replaying it
  * (rt_gpu_bench): the same frames through the rasterizer on any machine ----
- * File: "TPMG" u32 version, then VRAM (1 MB), then [kind, value] pairs. */
-static FILE* rec_f;
+ * File: "TPMG" u32 version, then VRAM (1 MB), then [kind, value] pairs.
+ * (rec_f: with the list state above) */
 static uint32_t rec_from, rec_to;
 static void rec_put(uint32_t kind, uint32_t v) {
     if (!rec_f) return;

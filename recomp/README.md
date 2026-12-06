@@ -45,6 +45,16 @@ player overlay, your disc image).
   touching the SPU again (a register access, a transfer, a pause). The output
   is the same whichever core mixes; a chunk's SPU interrupts are delivered at
   that next wait. Movies mix in place (their XA ring is not shared).
+- **GPU lists on another core**: a linked-list DMA that starts in one of
+  the ordering tables the game clears (DMA6) goes to the platform's walker
+  (`plat_list_async`) unwalked, with a marker in the GPU queue where its
+  packets belong; the GPU worker draws them from the walker's buffer. The
+  game waits for a walk only when it clears that list's table again (a
+  vblank of game time later in TPM; a walk takes ~3 ms on the board), before
+  a transfer into RAM that writes a page walked packets were in, and before a
+  VRAM read. Lists outside the tables (a packet rewritten at once) are walked
+  in place. The drawing is the same (host: every dumped frame, with and
+  without `RT_MOVIES=0`).
 - **Overlays**: with `--disc`, `FMV.CPE` (the movie player, loaded at
   `0x80160000`) is pulled out of `FILE.000` through the game's own file table
   and recompiled too.
@@ -92,7 +102,9 @@ build/recomp/tpm-host disks/us/SLUS_008.84 "<your disc>.bin" \
 It runs in emulated time (as fast as the host can, deterministic), writes
 the display as PNGs and the SPU's output as a WAV, and presses buttons on
 cue (`RT_SPU_THREAD=1` mixes on a thread, as the board does on its second
-core; the output is the same). The default build keeps a shadow call stack (`DEBUG=1`): fatal errors
+core; the output is the same; with `--async-gpu`, `RT_LIST_THREAD=1` walks
+the GPU's lists on a thread, as the board does, and prints its time at the
+end). The default build keeps a shadow call stack (`DEBUG=1`): fatal errors
 print the guest call chain, `RT_TRACE=1` logs CD / DMA / interrupt traffic,
 `RT_WATCH=<addr>` logs every store to one word.
 

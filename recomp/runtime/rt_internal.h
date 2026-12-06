@@ -45,6 +45,14 @@ void gpu_free(void);
 void gpu_present(void);
 void gpu_gp0(uint32_t w);
 void gpu_gp0_words(const uint32_t* w, uint32_t n);
+/* DMA2 linked lists (rt_gpu.c): handed to the walker (1) or not (0, walk
+ * it); a table cleared (DMA6), which first waits for the walks of the lists
+ * in it; every walk done (a drain, a pause); a DMA about to write RAM waits
+ * for every walk if it writes a page walked packets were in */
+int gpu_list_defer(uint32_t addr);
+void gpu_list_cleared(uint32_t lo, uint32_t hi);
+void gpu_list_sync(void);
+void gpu_list_sync_ram(uint32_t addr, uint32_t bytes); /* before a DMA writes there */
 void gpu_gp1(uint32_t w);
 uint32_t gpu_read(void);
 uint32_t gpu_stat(void);
