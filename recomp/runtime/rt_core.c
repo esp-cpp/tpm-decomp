@@ -356,6 +356,7 @@ void rt_pause(int on) { pause_requested = on; }
 
 void rt_poll(void) {
     g_cpu.budget = POLL_EDGES;
+    if (exit_requested || pause_requested) hw_spu_idle(); /* nothing mixes while paused or gone */
     if (exit_requested) longjmp(boot_jb, 1);
     if (pause_requested) {
         while (pause_requested && !exit_requested) plat_pause_wait();

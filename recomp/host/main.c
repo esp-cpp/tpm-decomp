@@ -12,6 +12,7 @@
  *     --memcard FILE    a memory card in port 1 (a 128 KB image; made if missing)
  */
 #include <stdio.h>
+#include <sched.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
@@ -57,6 +58,45 @@ void plat_audio(const int16_t* samples, int frames) {
     fwrite(samples, 4, (size_t)frames, wav);
     wav_frames += (uint32_t)frames;
 }
+/* the SPU's mixing: in place, or with RT_SPU_THREAD=1 on a thread of its
+ * own, as the board does it on its second core (the output is the same) */
+static int spu_thread_on = -1;
+static void (*spu_job)(void);
+static int spu_pending;
+static pthread_mutex_t spu_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t spu_cv = PTHREAD_COND_INITIALIZER;
+static void* spu_thread(void* arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&spu_mu);
+        while (!spu_pending) pthread_cond_wait(&spu_cv, &spu_mu);
+        spu_pending = 0;
+        void (*job)(void) = spu_job;
+        pthread_mutex_unlock(&spu_mu);
+        job();
+    }
+    return NULL;
+}
+int plat_spu_async(void (*job)(void)) {
+    if (spu_thread_on < 0) {
+        const char* e = getenv("RT_SPU_THREAD");
+        spu_thread_on = e && *e == '1';
+        pthread_t t;
+        if (spu_thread_on && pthread_create(&t, NULL, spu_thread, NULL) == 0) pthread_detach(t);
+        else spu_thread_on = 0;
+    }
+    if (!spu_thread_on) return 0;
+    pthread_mutex_lock(&spu_mu);
+    spu_job = job;
+    spu_pending = 1;
+    pthread_cond_signal(&spu_cv);
+    pthread_mutex_unlock(&spu_mu);
+    return 1;
+}
+void plat_spu_wait(volatile int* busy) {
+    while (__atomic_load_n(busy, __ATOMIC_ACQUIRE)) sched_yield();
+}
+
 static void wav_header(void) {
     uint32_t data = wav_frames * 4;
     uint8_t h[44] = {'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,2,0,

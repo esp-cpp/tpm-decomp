@@ -225,7 +225,9 @@ void hle_PlayMovie(void) {
     mdec_dma_in(MOV_QUANT & 0x1FFFFCu, 32);
     mdec_write(0, 0x60000000u);
     mdec_dma_in(MOV_SCALE & 0x1FFFFCu, 32);
-    /* the CD's sound into the mix for the movie */
+    /* the CD's sound into the mix for the movie (mixed on this thread: the
+     * XA ring below is not shared with the SPU's worker) */
+    hw_spu_inline(1);
     const uint16_t cnt0 = spu_get(0x1AA), cdl0 = spu_get(0x1B0), cdr0 = spu_get(0x1B2);
     spu_set(0x1AA, (uint16_t)(cnt0 | 1u));
     if (!cdl0 && !cdr0) {
@@ -301,6 +303,7 @@ void hle_PlayMovie(void) {
     spu_set(0x1AA, cnt0);
     spu_set(0x1B0, cdl0);
     spu_set(0x1B2, cdr0);
+    hw_spu_inline(0);
     memcpy(g_scratch, scratch, sizeof scratch);
     V0 = 0;
 }

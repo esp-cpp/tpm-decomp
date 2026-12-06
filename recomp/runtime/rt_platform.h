@@ -49,6 +49,11 @@ uint16_t plat_pad_buttons(int port);
 
 /* Stereo 44.1 kHz audio from the SPU, interleaved L/R, as it is produced. */
 void plat_audio(const int16_t* samples, int frames);
+/* The SPU's mixing on another core: start job() there and return 1, or
+ * return 0 and the runtime runs it in place (it then waits for nothing).
+ * job() calls plat_audio and clears the flag plat_spu_wait watches. */
+int plat_spu_async(void (*job)(void));
+void plat_spu_wait(volatile int* busy); /* until *busy is 0 */
 
 /* Microseconds since some fixed point; only used when the runtime paces
  * itself in real time (rt_set_realtime(1)). */
