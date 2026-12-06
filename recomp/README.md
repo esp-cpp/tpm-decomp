@@ -39,6 +39,12 @@ player overlay, your disc image).
 - **Time**: every loop back-edge counts down a budget; at zero the runtime
   advances its clock, runs the hardware (vblank, CD, SPU) and takes
   interrupts there.
+- **SPU on another core**: the runtime picks every mixing chunk (64 frames or
+  more) on the game's thread, at the same emulated times, and hands it to the
+  platform's worker (`plat_spu_async`); it waits for the chunk only before
+  touching the SPU again (a register access, a transfer, a pause). The output
+  is the same whichever core mixes; a chunk's SPU interrupts are delivered at
+  that next wait. Movies mix in place (their XA ring is not shared).
 - **Overlays**: with `--disc`, `FMV.CPE` (the movie player, loaded at
   `0x80160000`) is pulled out of `FILE.000` through the game's own file table
   and recompiled too.
@@ -85,7 +91,8 @@ build/recomp/tpm-host disks/us/SLUS_008.84 "<your disc>.bin" \
 
 It runs in emulated time (as fast as the host can, deterministic), writes
 the display as PNGs and the SPU's output as a WAV, and presses buttons on
-cue. The default build keeps a shadow call stack (`DEBUG=1`): fatal errors
+cue (`RT_SPU_THREAD=1` mixes on a thread, as the board does on its second
+core; the output is the same). The default build keeps a shadow call stack (`DEBUG=1`): fatal errors
 print the guest call chain, `RT_TRACE=1` logs CD / DMA / interrupt traffic,
 `RT_WATCH=<addr>` logs every store to one word.
 

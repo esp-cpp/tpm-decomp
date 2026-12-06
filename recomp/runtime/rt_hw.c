@@ -25,6 +25,7 @@ unsigned int Psyz_SpuGetTransferAddr(void);
 void Psyz_SpuSetTransferAddr(unsigned int addr);
 void Psyz_SpuPullSamples(short* out, int num_frames);
 extern volatile int psyz_pending_spu_irq;
+static void spu_sync(void); /* below: before a transfer touches the SPU */
 
 static uint32_t i_stat, i_mask;
 static uint32_t dma_madr[7], dma_bcr[7], dma_chcr[7];
@@ -137,6 +138,7 @@ static void dma_start(int ch) {
         uint32_t bcr = dma_bcr[4];
         words = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
         uint32_t src = dma_madr[4] & 0x1FFFFCu;
+        spu_sync();
         if (dma_chcr[4] & 1) {
             Psyz_SpuFifoWriteBulk(g_ram + src, words * 4);
         } else {
@@ -164,36 +166,80 @@ static void dma_start(int ch) {
 /* ---- SPU: psyz's register-level emulator (psyz_spu.c) ---- */
 
 #define SPU_HZ 44100u
-static uint64_t spu_frames; /* sample frames produced so far */
+static uint64_t spu_frames; /* sample frames produced (or being mixed) so far */
 
 static uint16_t spu_read(uint32_t off) { return Psyz_SpuRead(off); }
 
-/* run the SPU up to g_now, in chunks; spu_next is the cycle at which the
- * next chunk is due (a 64-bit divide per poll is a ROM call on the board) */
-static uint64_t spu_next;
-static void spu_update(void) {
+/* The mixing runs on the platform's SPU worker, on another core, when it has
+ * one (plat_spu_async). The game's thread still decides every chunk, below,
+ * at the same emulated times, and touches nothing of the SPU's while a chunk
+ * is being mixed: a register access, a transfer, a pause or a reset first
+ * waits for it (spu_sync / hw_spu_idle). So the samples are the same
+ * whichever core mixes them. The interrupts a chunk raises are delivered
+ * when the game's thread next waits for the worker -- one chunk later than
+ * mixing in place, on every machine alike. */
+static volatile int spu_busy; /* a chunk is being mixed */
+static int spu_job_frames;    /* its length */
+static int spu_irqs;          /* interrupts raised, to deliver */
+static int spu_inline;        /* mix on this thread (a movie feeds the SPU) */
+
+static void spu_mix(void) {
     static short buf[2 * 256];
-    if (g_now < spu_next) goto irq;
-    uint64_t due = g_now * SPU_HZ / CPU_HZ;
-    if (spu_frames + 64 > due) {
-        spu_next = ((spu_frames + 64) * CPU_HZ + SPU_HZ - 1) / SPU_HZ;
-        goto irq;
-    }
     uint64_t t0 = plat_time_us();
-    while (spu_frames + 64 <= due) {
-        int n = (int)(due - spu_frames);
-        if (n > 256) n = 256;
+    for (int left = spu_job_frames; left > 0;) {
+        int n = left > 256 ? 256 : left;
         Psyz_SpuPullSamples(buf, n);
         plat_audio(buf, n);
-        spu_frames += (uint64_t)n;
+        left -= n;
     }
-    spu_next = ((spu_frames + 64) * CPU_HZ + SPU_HZ - 1) / SPU_HZ;
     g_rt_prof.spu += plat_time_us() - t0;
-irq:
-    if (psyz_pending_spu_irq > 0) {
-        psyz_pending_spu_irq = 0;
+    __atomic_store_n(&spu_busy, 0, __ATOMIC_RELEASE);
+}
+
+/* the chunk in flight, finished; its interrupts collected */
+static void spu_wait(void) {
+    if (__atomic_load_n(&spu_busy, __ATOMIC_ACQUIRE)) plat_spu_wait(&spu_busy);
+    spu_irqs += __atomic_exchange_n(&psyz_pending_spu_irq, 0, __ATOMIC_ACQ_REL);
+}
+
+static void spu_irq(void) {
+    if (spu_irqs > 0) {
+        spu_irqs = 0;
         hw_irq(IRQ_SPU);
     }
+}
+
+/* run the SPU up to g_now, in chunks of 64 frames or more; spu_next is the
+ * cycle at which the next chunk is due (a 64-bit divide per poll is a ROM
+ * call on the board) */
+static uint64_t spu_next;
+static void spu_update(void) {
+    if (g_now >= spu_next) {
+        uint64_t due = g_now * SPU_HZ / CPU_HZ;
+        if (spu_frames + 64 <= due) {
+            spu_wait(); /* the previous chunk */
+            spu_job_frames = (int)(due - spu_frames);
+            spu_frames = due;
+            __atomic_store_n(&spu_busy, 1, __ATOMIC_RELEASE);
+            if (spu_inline || !plat_spu_async(spu_mix)) spu_mix();
+        }
+        spu_next = ((spu_frames + 64) * CPU_HZ + SPU_HZ - 1) / SPU_HZ;
+    }
+    spu_irq();
+}
+
+/* before the game's thread touches the SPU: up to g_now, nothing in flight */
+static void spu_sync(void) {
+    spu_update();
+    spu_wait();
+    spu_irq();
+}
+
+void hw_spu_idle(void) { spu_wait(); }
+
+void hw_spu_inline(int on) {
+    spu_wait();
+    spu_inline = on;
 }
 
 /* ---- the I/O dispatcher ---- */
@@ -237,7 +283,7 @@ uint32_t mem_read_slow(uint32_t a, int size) {
         if (o == 0x820 || o == 0x824) return mdec_read((o - 0x820) >> 2);
         if (o >= 0xE00 && o < 0x1000) return 0;
         if (o >= 0xC00 && o < 0xE00) {
-            spu_update();
+            spu_sync();
             uint32_t v = spu_read(o - 0xC00);
             if (size == 4) v |= (uint32_t)spu_read(o - 0xC00 + 2) << 16;
             return v;
@@ -309,9 +355,11 @@ void mem_write_slow(uint32_t a, uint32_t v, int size) {
         if (o == 0x820 || o == 0x824) { mdec_write((o - 0x820) >> 2, v); return; }
         if (o >= 0xC00 && o < 0xE00) {
             uint32_t r = o - 0xC00;
-            spu_update(); /* register writes take effect at the current time */
+            spu_sync(); /* register writes take effect at the current time */
             Psyz_SpuWrite(r & ~1u, (uint16_t)v);
             if (size == 4) Psyz_SpuWrite((r & ~1u) + 2, (uint16_t)(v >> 16));
+            /* (a write can raise the interrupt itself) */
+            spu_irqs += __atomic_exchange_n(&psyz_pending_spu_irq, 0, __ATOMIC_ACQ_REL);
             return;
         }
         if (o >= 0xE00 && o < 0x1000) return;
@@ -329,6 +377,7 @@ void mem_write_slow(uint32_t a, uint32_t v, int size) {
 
 /* ---- the scheduler ---- */
 void hw_free(void) {
+    spu_wait();
 #ifdef ESP_PLATFORM
     Psyz_SpuBind(NULL);
     plat_free(spu_state);
@@ -343,6 +392,9 @@ void hw_reset(void) {
     memset(dma_chcr, 0, sizeof dma_chcr);
     memset(rc, 0, sizeof rc);
     next_vblank = g_now + VBLANK_CYC;
+    spu_wait();
+    spu_irqs = 0;
+    spu_inline = 0;
 #ifdef ESP_PLATFORM
     if (!spu_state) {
         spu_state = plat_alloc((uint32_t)Psyz_SpuStateSize());

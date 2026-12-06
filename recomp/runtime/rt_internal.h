@@ -28,6 +28,8 @@ void rt_bios(uint32_t table, uint32_t fn);
 void hw_reset(void);
 void hw_free(void);
 void hw_update(void);
+void hw_spu_idle(void);       /* the SPU's worker is done (pause, exit, snapshot) */
+void hw_spu_inline(int on);   /* mix on the game's thread (movies) */
 uint32_t hw_istat(void);
 uint32_t hw_imask(void);
 void hw_irq(int line); /* raise I_STAT bit `line` */
