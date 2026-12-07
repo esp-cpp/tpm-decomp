@@ -91,6 +91,7 @@ static void dma_gpu(void) {
     uint32_t chcr = dma_chcr[2], addr = dma_madr[2] & 0x1FFFFCu;
     int mode = (chcr >> 9) & 3;
     if (mode == 2) { /* linked list (ordering table) */
+        if (gpu_list_defer(addr)) return; /* the walker's (rt_gpu.c) */
         for (int guard = 0; guard < 0x40000; guard++) {
             uint32_t hdr = LW(0x80000000u | addr);
             uint32_t n = hdr >> 24;
@@ -116,6 +117,7 @@ static void dma_gpu(void) {
 static void dma_otc(void) {
     uint32_t addr = dma_madr[6] & 0x1FFFFCu, n = dma_bcr[6] & 0xFFFF;
     if (!n) n = 0x10000;
+    gpu_list_cleared(addr - 4 * (n - 1), addr); /* (lists sent from it walked first) */
     for (uint32_t i = 0; i + 1 < n; i++, addr -= 4)
         SW(0x80000000u | addr, (addr - 4) & 0xFFFFFFu);
     SW(0x80000000u | addr, 0xFFFFFFu);
@@ -131,6 +133,7 @@ static void dma_start(int ch) {
     case 3: {
         uint32_t bcr = dma_bcr[3];
         words = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
+        gpu_list_sync_ram(dma_madr[3], words * 4); /* (packets there: walked first) */
         cd_dma(dma_madr[3] & 0x1FFFFCu, words);
         break;
     }
@@ -139,6 +142,7 @@ static void dma_start(int ch) {
         words = (bcr & 0xFFFF) * ((bcr >> 16) ? (bcr >> 16) : 1);
         uint32_t src = dma_madr[4] & 0x1FFFFCu;
         spu_sync();
+        if (!(dma_chcr[4] & 1)) gpu_list_sync_ram(src, words * 4);
         if (dma_chcr[4] & 1) {
             Psyz_SpuFifoWriteBulk(g_ram + src, words * 4);
         } else {

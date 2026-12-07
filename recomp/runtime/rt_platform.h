@@ -54,6 +54,13 @@ void plat_audio(const int16_t* samples, int frames);
  * job() calls plat_audio and clears the flag plat_spu_wait watches. */
 int plat_spu_async(void (*job)(void));
 void plat_spu_wait(volatile int* busy); /* until *busy is 0 */
+/* The GPU's linked lists (DrawOTag) walked on another core, for a platform
+ * that called rt_gpu_set_list_walker(1): start job() there (again, if it is
+ * running: it then runs once more) and return 1, or return 0 and the
+ * runtime runs it in place. plat_list_wait waits a little for it (the
+ * runtime checks its progress after each). */
+int plat_list_async(void (*job)(void));
+void plat_list_wait(void);
 
 /* Microseconds since some fixed point; only used when the runtime paces
  * itself in real time (rt_set_realtime(1)). */
@@ -115,6 +122,9 @@ void rt_set_realtime(int on);
  * a band of rows each. On the board, worker idx must run on core idx.
  * rt_gpu_worker(&stop) is rt_gpu_worker_n(&stop, 1). */
 void rt_gpu_set_async(int n);
+/* With one worker: the platform runs plat_list_async's jobs on another
+ * core, so the game's thread hands DrawOTag's lists over unwalked. */
+void rt_gpu_set_list_walker(int on);
 void rt_gpu_worker_n(volatile int* stop, int idx);
 void rt_gpu_worker(volatile int* stop);
 extern uint32_t g_rt_gpu_split, g_rt_gpu_barriers; /* two workers: telemetry */
@@ -149,6 +159,14 @@ typedef struct {
     uint64_t cd;     /* sector reads */
     uint64_t vblank; /* plat_vblank */
     uint64_t sleep;  /* real time: waiting for the wall clock */
+    /* the GPU's lists (rt_gpu_set_list_walker); each written by one thread */
+    uint64_t list;           /* the walker: DrawOTag's lists into the queue */
+    uint64_t list_room;      /* ... of it waiting for the worker to make room */
+    uint64_t lists;          /* lists walked */
+    uint64_t list_wait;      /* the game's thread waiting for the walker */
+    uint64_t list_waits;     /* how often */
+    uint64_t list_wait_ram;  /* ... of it before transfers into RAM */
+    uint64_t list_ram_syncs; /* transfers into RAM that waited */
 } RtProf;
 extern RtProf g_rt_prof;
 /* Debug: log the GPU state commands of one frame (vblank number). */
