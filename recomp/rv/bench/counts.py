@@ -11,6 +11,7 @@ host = collections.Counter(); guest = collections.Counter(); K = collections.Cou
 for l in open(d + '/counts.txt'):
     w = l.split()
     if w[0] == 'S': S.append((int(w[1], 16), int(w[2], 16), int(w[3], 16), int(w[4])))
+    elif w[0] == 'G': continue
     else: (X if w[0] == 'X' else I)[int(w[1], 16)] = int(w[2])
 S.sort(); fn = lambda a: F[bisect.bisect_right(F, a) - 1]
 def kind(m, a):

@@ -46,6 +46,9 @@ extern uint32_t g_rv_count[2][1 << 19];
 
 /* rv_rt.c, called by the code */
 void rv_cexec(uint32_t pc);              /* one instruction */
+uint32_t rv_io_lb(uint32_t a, uint32_t v), rv_io_lh(uint32_t a, uint32_t v), rv_io_lw(uint32_t a, uint32_t v),
+    rv_io_lbu(uint32_t a, uint32_t v), rv_io_lhu(uint32_t a, uint32_t v), rv_io_sb(uint32_t a, uint32_t v),
+    rv_io_sh(uint32_t a, uint32_t v), rv_io_sw(uint32_t a, uint32_t v); /* one access (anywhere) */
 const void* rv_interp(uint32_t pc);      /* on from pc until there is code to go on with: that */
 const void* rv_indirect(uint32_t t);     /* a jump to t: where to go on */
 uint32_t rv_alu(uint32_t w, uint32_t rs, uint32_t rt); /* an ALU instruction's result */

@@ -19,7 +19,15 @@
 /* (the runtime's switches: --env NAME for each to be 1) */
 static const char* envs[8];
 static int nenv;
-char* bench_getenv(const char* n) { for (int i = 0; i < nenv; i++) if (!strcmp(envs[i], n)) return "1"; return NULL; }
+char* bench_getenv(const char* n) {
+    if (!strcmp(n, "RT_SITES_OUT")) return "sites.txt";
+    for (int i = 0; i < nenv; i++) if (!strcmp(envs[i], n)) return "1"; return NULL; }
+
+static uint64_t instret(void) {
+    uint32_t h, l, h2;
+    do { __asm__ volatile("rdinstreth %0; rdinstret %1; rdinstreth %2" : "=r"(h), "=r"(l), "=r"(h2)); } while (h != h2);
+    return (uint64_t)h << 32 | l;
+}
 
 static FILE* disc;
 static uint32_t disc_sectors, audio_crc, max_frames = 600, every = 60;
@@ -39,11 +47,6 @@ static uint32_t crc(const void* data, size_t n, uint32_t c) {
     c = ~c;
     while (n--) c = crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
     return ~c;
-}
-static uint64_t instret(void) {
-    uint32_t h, l, h2;
-    do { __asm__ volatile("rdinstreth %0; rdinstret %1; rdinstreth %2" : "=r"(h), "=r"(l), "=r"(h2)); } while (h != h2);
-    return (uint64_t)h << 32 | l;
 }
 
 /* --io FILE FROM N: the accesses to the hardware, to compare two builds' (linked with --wrap) */
@@ -82,7 +85,11 @@ static FILE* ramlog;
 static const char* ram_name;
 static uint64_t ram_from, ram_to;
 void __real_rt_poll(void);
+uint64_t poll_in; /* the instructions in it, interrupts' code included */
 void __wrap_rt_poll(void) {
+#ifdef RV_COUNT
+    const uint64_t i0 = instret() - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd);
+#endif
     if (ram_name && g_now >= ram_from) {
         if (!ramlog) {
             char n[64];
@@ -103,6 +110,9 @@ void __wrap_rt_poll(void) {
         if (g_now >= ram_to) { fclose(ramlog); exit(0); }
     }
     __real_rt_poll();
+#ifdef RV_COUNT
+    poll_in += instret() - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd) - i0;
+#endif
 }
 
 int plat_read_sector(uint32_t lba, uint8_t* out) {
@@ -163,9 +173,14 @@ void plat_display_ready(const RtDisplay* d) {
             const RvStretch* q = &g_rv_stretch[i];
             if (q->count) fprintf(o, "S %x %x %x %u\n", (unsigned)q->pc, (unsigned)q->start, (unsigned)q->end, (unsigned)q->count);
         }
+        extern RvStretch g_rv_gte[2000];
+        extern uint32_t g_rv_ngte;
+        for (uint32_t i = 0; i < g_rv_ngte; i++) fprintf(o, "G %x %x\n", (unsigned)g_rv_gte[i].pc, (unsigned)g_rv_gte[i].start);
         for (int k = 0; k < 2; k++)
             for (int i = 0; i < 1 << 19; i++) if (g_rv_count[k][i]) fprintf(o, "%c %x %u\n", k ? 'I' : 'X', 0x80000000u + 4 * i, (unsigned)g_rv_count[k][i]);
         fclose(o);
+        extern uint64_t g_rv_in[3], poll_in;
+        printf("in: one instruction %.0f M, the interpreter %.0f M, polls (with the interrupts' code) %.0f M\n", (double)g_rv_in[0] / 1e6, (double)g_rv_in[1] / 1e6, (double)poll_in / 1e6);
 #endif
         if (vram_file) {
             FILE* o = fopen(vram_file, "wb");

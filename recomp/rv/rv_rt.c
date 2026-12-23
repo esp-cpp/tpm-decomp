@@ -248,6 +248,15 @@ static void step(uint32_t pc) {
     if (exec(pc, w, &v) && dest(w)) g_cpu.r[dest(w)] = v;
 }
 
+uint32_t rv_io_lb(uint32_t a, uint32_t v) { return LB(a); }
+uint32_t rv_io_lh(uint32_t a, uint32_t v) { return LH(a); }
+uint32_t rv_io_lw(uint32_t a, uint32_t v) { return LW(a); }
+uint32_t rv_io_lbu(uint32_t a, uint32_t v) { return LBU(a); }
+uint32_t rv_io_lhu(uint32_t a, uint32_t v) { return LHU(a); }
+uint32_t rv_io_sb(uint32_t a, uint32_t v) { SB(a, v); return 0; }
+uint32_t rv_io_sh(uint32_t a, uint32_t v) { SH(a, v); return 0; }
+uint32_t rv_io_sw(uint32_t a, uint32_t v) { SW(a, v); return 0; }
+
 /* (the routines with $sp as a data register keep it in xsp; g_cpu's is the stack's) */
 static uint32_t sp_in(int plain) {
     const uint32_t sp = g_cpu.r[29];
@@ -262,8 +271,14 @@ static void sp_out(int plain, uint32_t sp) {
 #ifdef RV_COUNT /* bench: how often the interpreter runs from where */
 uint32_t g_rv_count[2][1 << 19];
 #define COUNT(k, pc) (g_rv_count[k][((pc) & (RAM_SIZE - 1)) >> 2]++)
+/* the instructions in them (0 cexec, 1 interp, 2 indirect) */
+uint64_t g_rv_in[3];
+static uint32_t now_(void) { uint32_t l; __asm__ volatile("rdinstret %0" : "=r"(l)); return l; }
+#define OTHERS ((uint32_t)(g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd))
+#define TIMED(k, x) do { const uint32_t t_ = now_() - OTHERS; x; g_rv_in[k] += now_() - OTHERS - t_; } while (0)
 #else
 #define COUNT(k, pc) ((void)0)
+#define TIMED(k, x) x
 #endif
 void rv_cexec(uint32_t pc) {
 #ifdef RT_TRACE_CALLS
@@ -272,11 +287,11 @@ void rv_cexec(uint32_t pc) {
     COUNT(0, pc);
     const int plain = rv_is_plain(pc);
     const uint32_t sp = sp_in(plain);
-    step(pc);
+    TIMED(0, step(pc));
     sp_out(plain, sp);
 }
 
-const void* rv_interp(uint32_t pc) {
+static const void* interp(uint32_t pc) {
     uint32_t* const r = g_cpu.r;
     const int plain = rv_is_plain(pc);
     const uint32_t sp = sp_in(plain);
@@ -335,6 +350,12 @@ const void* rv_interp(uint32_t pc) {
         pc = t;
     }
     sp_out(plain, sp);
+    return h;
+}
+
+const void* rv_interp(uint32_t pc) {
+    const void* h;
+    TIMED(1, h = interp(pc));
     return h;
 }
 

@@ -149,7 +149,7 @@ static void jal_to(int d, const void* t) { E4(jt(d, dist(t, J.p))); J.t1 = -1; }
 
 /* ---- the shared stubs ---- */
 static struct {
-    jc *save, *load, *cexec, *poll, *ind, *hle, *gte[2][40], *xlat[2], *interp, *bad;
+    jc *save, *load, *cexec, *poll, *ind, *hle, *gte[2][40], *io[8], *xlat[2], *interp, *bad;
     void* exit;
 } U;
 static const struct { uint32_t w; void (*fn)(void), (*nf)(void); } gte_words[] = {
@@ -261,6 +261,13 @@ static void stubs(void) {
             LUI(X5, HI20(fn));
             JALR(X0, X5, LO12(fn));
         }
+    /* the accesses by C (link $ra): LB LH LW LBU LHU, SB SH SW */
+    static uint32_t (*const io_fn[8])(uint32_t, uint32_t) = {rv_io_lb, rv_io_lh, rv_io_lw, rv_io_lbu, rv_io_lhu, rv_io_sb, rv_io_sh, rv_io_sw};
+    for (int k = 0; k < 8; k++) {
+        U.io[k] = J.p;
+        LUI(X5, HI20(CODE_FN(io_fn[k])));
+        JALR(X0, X5, LO12(CODE_FN(io_fn[k])));
+    }
     /* a pointer (x6) that is not to KSEG0: its host address into C0 or C1; back to x5 (there a jump back, then the
      * access's guest address for the interpreter) */
     for (int k = 0; k < 2; k++) {
@@ -325,11 +332,15 @@ static void stubs(void) {
     jal_to(X0, U.ind);
 }
 
+#ifdef RV_COUNT
+RvStretch g_rv_gte[2000]; /* the GTE commands: start: the registers read after them */
+uint32_t g_rv_ngte;
+#endif
 /* testing: the code in [0], [1]) is left to the interpreter */
 uint32_t g_rv_interp_range[2];
 
 /* ---- the pass ---- */
-enum { F_LABEL = 1, F_SCRATCH = 2, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32, F_FACT = 64 };
+enum { F_LABEL = 1, F_SCRATCH = 2, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32, F_FACT = 64, F_IO = 128 };
 typedef struct {
     uint32_t known, pend;      /* registers with a constant; not in its place yet */
     uint32_t val[32];
@@ -361,7 +372,7 @@ static Fix* fixes;
 static int nfix, fix_most, nseg, passno, plain, hand;
 static const RvSeg* sg;
 static uint32_t cur, prev_at; /* the instruction (a transfer, for its slot too), where it was in the last pass */
-static struct { uint32_t check, cached, konst, sp, cexec, far; } N;
+static struct { uint32_t check, cached, konst, sp, cexec, io, far; } N;
 
 static const RvSeg* seg_of(uint32_t a) {
     for (int i = 0; i < nseg; i++)
@@ -850,6 +861,51 @@ static int gte_store(int v, int ctl, int n) {
     return 0;
 }
 
+/* the registers of m that C may change, to their places (or back) */
+static void keep_for_c(uint32_t m, int save) {
+    for (int r = 1; r < 32; r++) {
+        const int h = HM[r];
+        if (!(m >> r & 1) || h <= 0 || !((0xF003FCE2u >> h) & 1)) continue; /* (ra t0-t2 a0-a7 t3-t6) */
+        if (save) SW_(h, off_of(r), BZ);
+        else LW_(h, off_of(r), BZ);
+    }
+}
+/* the access w at pc (op: the instruction's) by C: the hardware's registers. What it does may take an interrupt, so
+ * everything the interrupt's code could see is where the runtime expects it */
+static void io(uint32_t pc, uint32_t w) {
+    const int op = (int)W_OP(w), rs = (int)W_RS(w), rt = (int)W_RT(w), store = op >= 40;
+    static const uint8_t which[12] = {0, 1, 0, 2, 3, 4, 0, 0, 5, 6, 0, 7};
+    N.io++;
+    if (rt && !store) guard(rt, pc + 4);
+    if (store && rt && (S.pend >> rt & 1)) mat(rt); /* (before the registers are kept) */
+    const uint32_t m = out & (store ? ~0u : ~R_BIT(rt));
+    keep_for_c(m, 1);
+    SW_(BUD, BUD_OFF, BZ);
+    if (S.lock) SW_(C1, TMP_OFF, BZ);
+    /* x6: the address, x5: the value (a0, a1 may be guest registers these come from) */
+    if (!rs || S.known >> rs & 1) li(T1, (rs ? S.val[rs] : 0) + (uint32_t)W_IMM(w));
+    else {
+        const int h = use(rs, T1);
+        if (FITS(W_IMM(w))) ADDI(T1, h, W_IMM(w));
+        else { li(X5, (uint32_t)W_IMM(w)); ADD(T1, h, X5); }
+    }
+    if (store) {
+        const int v = use(rt, X5);
+        if (v != X5) MV(X5, v);
+    }
+    MV(A0, T1);
+    if (store) MV(A1, X5);
+    jal_to(XRA, U.io[which[op - 32]]);
+    if (!store) MV(T1, A0);
+    keep_for_c(m, 0);
+    LW_(BUD, BUD_OFF, BZ);
+    if (S.lock) LW_(C1, TMP_OFF, BZ);
+    S.ck[0] = S.ck[1] = -1;
+    if (store || !rt) return;
+    if (HM[rt] > 0) MV(HM[rt], T1);
+    done(rt, HM[rt] > 0 ? HM[rt] : T1);
+}
+
 /* ---- one instruction ---- */
 static void move(int d, int s) {
     if (!s) { setk(d, 0); return; }
@@ -1002,16 +1058,18 @@ static void plain_op(uint32_t pc, int hold) {
     case 32: case 33: case 35: case 36: case 37: {
         static const uint8_t f3[8] = {0, 1, 0, 2, 4, 5, 0, 0};
         if (rt && !hold) guard(rt, pc + 4);
+        if (!hold && flags_at(pc) & F_IO) { io(pc, w); return; }
         const int b = place(pc, rs, W_IMM(w), &off);
-        if (b < 0) { cexec(pc); if (hold) J.full = 1; return; }
+        if (b < 0) { if (hold) J.full = 1; io(pc, w); return; }
         const int h = hold ? T1 : rt ? dst(rt) : X5;
         E(IT(off, b, f3[op - 32], h, 0x03));
         if (rt && !hold) done(rt, h);
         return;
     }
     case 40: case 41: case 43: {
+        if (flags_at(pc) & F_IO) { io(pc, w); return; }
         const int b = place(pc, rs, W_IMM(w), &off);
-        if (b < 0) { cexec(pc); return; }
+        if (b < 0) { io(pc, w); return; }
         E(ST(off, use(rt, T1), b, op == 43 ? 2 : op - 40));
         return;
     }
@@ -1085,11 +1143,13 @@ static void plain_op(uint32_t pc, int hold) {
             const uint32_t c = w & 0x1FFFFFF;
             for (unsigned i = 0; i < sizeof gte_words / sizeof gte_words[0]; i++) {
                 if (gte_words[i].w != c) continue;
-                static const uint8_t caller[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31}; /* (HM's that C may change) */
+#ifdef RV_COUNT
+                g_rv_gte[g_rv_ngte < 2000 ? g_rv_ngte++ : 0] = (RvStretch){.pc = pc, .start = out};
+#endif
                 if (S.lock) SW_(C1, TMP_OFF, BZ);
-                for (unsigned q = 0; q < sizeof caller; q++) if (out >> caller[q] & 1) SW_(HM[caller[q]], R_OFF(caller[q]), BZ);
+                keep_for_c(out, 1);
                 jal_to(XRA, U.gte[!rv_flag_live(pc)][i]);
-                for (unsigned q = 0; q < sizeof caller; q++) if (out >> caller[q] & 1) LW_(HM[caller[q]], R_OFF(caller[q]), BZ);
+                keep_for_c(out, 0);
                 if (S.lock) LW_(C1, TMP_OFF, BZ);
                 S.ck[0] = S.ck[1] = -1;
                 return;
@@ -1206,6 +1266,8 @@ static int load_delay(uint32_t pc) { /* the next instruction reads what this one
 #ifdef RV_COUNT /* bench: how often each stretch of code runs, and its length */
 RvStretch* g_rv_stretch;
 uint32_t g_rv_nstretch;
+extern RvStretch g_rv_gte[2000];
+extern uint32_t g_rv_ngte;
 static void stretch_end(void) { if (g_rv_nstretch && !g_rv_stretch[g_rv_nstretch - 1].end) g_rv_stretch[g_rv_nstretch - 1].end = (uint32_t)((uint8_t*)J.p - g_rv_lo); }
 static void stretch(uint32_t pc) {
     RvStretch* const q = &g_rv_stretch[g_rv_nstretch++];
@@ -1221,7 +1283,7 @@ static void stretch(uint32_t pc) {
 static void pass(void) {
 #ifdef RV_COUNT
     if (!g_rv_stretch) g_rv_stretch = calloc(60000, sizeof *g_rv_stretch);
-    g_rv_nstretch = 0;
+    g_rv_nstretch = g_rv_ngte = 0;
 #endif
     nfix = ncold = 0;
     memset(&N, 0, sizeof N);
@@ -1359,6 +1421,7 @@ static void labels(void) {
     MARK(rv_labels, RV_LABELS_N, F_LABEL)
     MARK(rv_scratch, RV_SCRATCH_N, F_SCRATCH)
     MARK(rv_known, RV_KNOWN_N, F_KNOWN)
+    MARK(rv_io, RV_IO_N, F_IO)
     for (int q = 0; q < RV_FACTS_N; q++) MARK(rv_facts[q], 1, F_FACT)
     for (unsigned h = 0; h < g_rv_nhle; h++) MARK(&g_rv_hle[h].addr, 1, F_LABEL | F_HLE)
 }
@@ -1427,8 +1490,8 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
         rv_code_sync(g_rv_lo, used);
         RT_LOG("translated: %u KB of code from %u instructions in %d passes, %u ms%s", (unsigned)(used >> 10), (unsigned)words, passno,
                (unsigned)((plat_time_us() - t0) / 1000), rc ? " (FAILED)" : "");
-        RT_LOG("accesses: %u checked, %u by the same pointer, %u constant, %u on the stack; %u left to the interpreter, %u far jumps, %u to nowhere",
-               (unsigned)N.check, (unsigned)N.cached, (unsigned)N.konst, (unsigned)N.sp, (unsigned)N.cexec, (unsigned)N.far, (unsigned)nowhere);
+        RT_LOG("accesses: %u checked, %u by the same pointer, %u constant, %u on the stack; %u to the hardware; %u instructions left to the interpreter, %u far jumps, %u to nowhere",
+               (unsigned)N.check, (unsigned)N.cached, (unsigned)N.konst, (unsigned)N.sp, (unsigned)N.io, (unsigned)N.cexec, (unsigned)N.far, (unsigned)nowhere);
     }
     free(lv_mem);
     free(fixes);

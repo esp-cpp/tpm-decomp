@@ -42,6 +42,12 @@ def main():
         line = line.split("#")[0].strip()
         if line:
             R.SCRATCH_SITES.add(int(line, 16))
+    hard = set()
+    more = set()
+    for line in open(os.path.join(R.ROOT, "config", "io_sites.us.txt")):
+        w = line.split("#")[0].split()
+        if w:
+            (hard if w[1] == "hardware" else more).add(int(w[0], 16))
     overlay = []
     for name, base, entries in R.OVERLAYS:
         prog.add_overlay(base, R.disc_file(prog, disc, name))
@@ -96,7 +102,8 @@ def main():
     ranges("rv_hand", hand_written(insns, funcs) + [(b, b + len(d)) for b, d in prog.segments[1:]], "hand-written code, the overlay")
     table("rv_funcs", {f.start for f in funcs}, "function starts")
     table("rv_labels", {t for t in taken | ents | fstarts if t in insns}, "code reached through pointers")
-    table("rv_scratch", R.SCRATCH_SITES, "accesses that mostly go to the scratchpad")
+    table("rv_io", hard, "accesses to the hardware's registers")
+    table("rv_scratch", R.SCRATCH_SITES | more, "accesses that mostly go to the scratchpad")
     table("rv_known", known, "accesses that always go to the scratchpad")
     print("/* registers that always hold a scratchpad address at a label: the label, the register << 16 | the offset */")
     print("static const uint32_t rv_facts[][2] = {")
