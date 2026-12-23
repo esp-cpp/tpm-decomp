@@ -169,7 +169,7 @@ extern struct {
     s32 unk4[2];
     s32 depth;
 } D_800B5248;
-extern s16 D_8007B03C[512]; /* sines: a turn and a quarter, and more */
+extern s16 D_8007B03C[512]; /* sines: a turn */
 /* pictures the billboards are of */
 typedef struct {
     /* 0x00 */ s32 unk0[3];

@@ -202,6 +202,7 @@ static int level = -1; /* --level N: what the title's menu starts (D_800B3BDA: i
 /* how long the sound effects' voices are heard: a build with decompiled functions is not at the same time as one
  * without, so its sound is another one, but this has to be about the same (func_800127D0 once cut them all off) */
 static uint32_t voices_on, voice_was[24];
+static int count_voices; /* --voices: (looking at them makes the SPU mix in other steps: not in a comparison frame by frame) */
 static uint64_t voices_heard;
 static void voices(void) {
     for (int v = 6; v < 24; v++) {
@@ -212,7 +213,7 @@ static void voices(void) {
     }
 }
 void plat_vblank(void) {
-    voices();
+    if (count_voices) voices();
     if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
 void plat_display_ready(const RtDisplay* d) {
     static uint32_t f;
@@ -236,7 +237,7 @@ void plat_display_ready(const RtDisplay* d) {
         fflush(stdout);
     }
     if (f >= max_frames) {
-        printf("VOICES: %u sounds, heard for %llu frames\n", (unsigned)voices_on, (unsigned long long)voices_heard);
+        if (count_voices) printf("VOICES: %u sounds, heard for %llu frames\n", (unsigned)voices_on, (unsigned long long)voices_heard);
 #ifdef RV_COUNT
         FILE* o = fopen("counts.txt", "w"); /* for counts.py */
         for (uint32_t i = 0; i < g_rv_nstretch; i++) {
@@ -341,6 +342,7 @@ int main(void) {
         else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
         else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
+        else if (!strcmp(a[i], "--voices")) count_voices = 1;
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
         else if (!strcmp(a[i], "--env") && nenv < 8) envs[nenv++] = a[++i];
