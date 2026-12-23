@@ -83,12 +83,15 @@ g_ram:
     for n in sorted(need):
         m = re.match(r"(?:D|func)_([0-9A-F]{8})$", n)
         a = int(m[1], 16) if m else syms.get(n)
+        if n in ("g_ram", "g_rv_page"):
+            continue
         if a is None:
             print("rv_syms.py: %s? (not of the game: left to the linker)" % n, file=sys.stderr)
             continue
-        if lo <= a < hi and a not in funcs and not n.startswith("D_"):
+        is_hand = any(x <= a < y for x, y in hand) and (a in funcs or n.startswith("func_"))
+        if lo <= a < hi and a not in funcs and not is_hand and not n.startswith("D_"):
             sys.exit("rv_syms.py: %s is no function's start" % n)
-        print("%s %s, 0x%X" % ("HAND" if a in funcs and any(x <= a < y for x, y in hand) else "VAR", n, a & 0x1FFFFF))
+        print("%s %s, 0x%X" % ("HAND" if is_hand else "VAR", n, a & 0x1FFFFF))
 
 
 main()

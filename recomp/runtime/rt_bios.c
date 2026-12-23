@@ -16,13 +16,13 @@
 #define V0 g_cpu.r[2]
 
 static uint32_t heap_base, heap_size, heap_next;
-static uint32_t rand_seed = 1;
+uint32_t g_rt_rand_seed = 1;
 
 static void events_reset(void);
 void rt_bios_init(void) {
     events_reset();
     heap_base = heap_size = heap_next = 0;
-    rand_seed = 1;
+    g_rt_rand_seed = 1;
 }
 
 static uint32_t gstrlen(uint32_t s) {
@@ -168,8 +168,8 @@ static void bios_a0(uint32_t fn) {
         V0 = 0;
         return;
     }
-    case 0x2F: rand_seed = rand_seed * 1103515245u + 12345u; V0 = (rand_seed >> 16) & 0x7FFF; return;
-    case 0x30: rand_seed = A0; return; /* srand */
+    case 0x2F: g_rt_rand_seed = g_rt_rand_seed * 1103515245u + 12345u; V0 = (g_rt_rand_seed >> 16) & 0x7FFF; return;
+    case 0x30: g_rt_rand_seed = A0; return; /* srand */
     case 0x33: { /* malloc: bump allocator over InitHeap's area */
         uint32_t n = (A0 + 7) & ~7u;
         if (heap_next + n > heap_base + heap_size) { V0 = 0; return; }

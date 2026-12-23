@@ -231,6 +231,8 @@ static void checked(uint32_t at) {
 #define ALL(to, m) (COPY(to, g_ram, m, RAM_SIZE), (to) ? memcpy(mem[m] + RAM_SIZE / 4, g_scratch, SCRATCH_SIZE) : memcpy(g_scratch, mem[m] + RAM_SIZE / 4, SCRATCH_SIZE))
         const Cpu cpu = g_cpu;
         const RtGte gte = g_gte;
+        extern uint32_t g_rt_rand_seed; /* (the BIOS's rand) */
+        const uint32_t seed = g_rt_rand_seed;
         ALL(1, 0);
         inside = 1;
         g_cpu.budget = 1 << 30; /* (no time passes: no interrupts) */
@@ -242,6 +244,7 @@ static void checked(uint32_t at) {
         ALL(0, 0);
         g_cpu = cpu;
         g_gte = gte;
+        g_rt_rand_seed = seed;
         g_cpu.budget = 1 << 30;
         g_rv_enter(g_rv_lo + h->orig);
         g_cpu.budget += cpu.budget - (1 << 30);
