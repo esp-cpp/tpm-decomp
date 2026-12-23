@@ -37,6 +37,15 @@ typedef struct {
 extern RvHle g_rv_hle[];
 extern const unsigned g_rv_nhle;
 
+/* the code with its own places for registers: gates lead in; its labels are for itself */
+#define RV_RG1_LO 0x80052618u
+#define RV_RG1_HI 0x800545B4u
+int rv_region(uint32_t pc);
+typedef struct { uint32_t addr, at; } RvGate;
+extern RvGate g_rv_gate[8];
+extern int g_rv_ngate;
+extern uint32_t g_rv_rg1[(RV_RG1_HI - RV_RG1_LO) / 4]; /* offsets of its labels' code */
+
 #ifdef RV_COUNT
 typedef struct { uint32_t pc, start, end, count; } RvStretch;
 extern RvStretch* g_rv_stretch;
@@ -50,7 +59,7 @@ uint32_t rv_io_lb(uint32_t a, uint32_t v), rv_io_lh(uint32_t a, uint32_t v), rv_
     rv_io_lbu(uint32_t a, uint32_t v), rv_io_lhu(uint32_t a, uint32_t v), rv_io_sb(uint32_t a, uint32_t v),
     rv_io_sh(uint32_t a, uint32_t v), rv_io_sw(uint32_t a, uint32_t v); /* one access (anywhere) */
 const void* rv_interp(uint32_t pc);      /* on from pc until there is code to go on with: that */
-const void* rv_indirect(uint32_t t);     /* a jump to t: where to go on */
+const void* rv_indirect(uint32_t t, int region); /* a jump to t from code of that region: where to go on */
 uint32_t rv_alu(uint32_t w, uint32_t rs, uint32_t rt); /* an ALU instruction's result */
 int rv_same_function(uint32_t a, uint32_t b);
 int rv_in(const uint32_t (*r)[2], int n, uint32_t pc);

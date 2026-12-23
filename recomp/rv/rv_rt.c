@@ -120,9 +120,14 @@ int rv_flag_live(uint32_t pc) {
 }
 
 /* ---- where the code is ---- */
-static const void* host_of(uint32_t t) {
+static const void* host_of(uint32_t t, int rg) { /* for code of region rg */
     if (t - CODE_FN(g_rv_lo) < (uint32_t)(g_rv_hi - g_rv_lo)) return (const void*)(uintptr_t)t; /* a $ra of the code's */
     t = (t & 0x1FFFFFFFu) | 0x80000000u;
+    if (rv_region(t)) {
+        if (rg) return !(t & 3) && g_rv_rg1[(t - RV_RG1_LO) >> 2] ? g_rv_lo + g_rv_rg1[(t - RV_RG1_LO) >> 2] : NULL;
+        for (int i = 0; i < g_rv_ngate; i++) if (g_rv_gate[i].addr == t) return g_rv_lo + g_rv_gate[i].at;
+        return NULL;
+    }
     for (int i = 0; i < RV_SEGS; i++) {
         const RvSeg* s = &g_rv_seg[i];
         if (t - s->lo < s->hi - s->lo && !(t & 3) && s->map[(t - s->lo) >> 2]) return g_rv_lo + s->map[(t - s->lo) >> 2];
@@ -134,7 +139,7 @@ static int in_code(uint32_t t) {
         if (t - g_rv_seg[i].lo < g_rv_seg[i].hi - g_rv_seg[i].lo) return !(t & 3);
     return 0;
 }
-int rv_ra_is(uint32_t guest) { return g_cpu.r[31] == CODE_FN(host_of(guest)); }
+int rv_ra_is(uint32_t guest) { return g_cpu.r[31] == CODE_FN(host_of(guest, 0)); }
 
 const char* rt_name(uint32_t a) {
     static char buf[4][16];
@@ -143,20 +148,20 @@ const char* rt_name(uint32_t a) {
     snprintf(buf[k], sizeof buf[k], "%08X", (unsigned)a);
     return buf[k];
 }
-int rt_dispatch_known(uint32_t t) { return host_of(t) != NULL; }
+int rt_dispatch_known(uint32_t t) { return host_of(t, 0) != NULL; }
 void rt_dispatch(uint32_t t) {
     if (t == 0xA0 || t == 0xB0 || t == 0xC0) { rt_bios(t, g_cpu.r[9]); return; }
-    const void* h = host_of(t);
+    const void* h = host_of(t, 0);
     if (!h) rt_fatal("call to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
     g_rv_enter(h);
 }
 
-const void* rv_indirect(uint32_t t) {
+const void* rv_indirect(uint32_t t, int rg) {
     if (t == 0xA0 || t == 0xB0 || t == 0xC0) {
         rt_bios(t, g_cpu.r[9]);
         t = g_cpu.r[31];
     }
-    const void* h = host_of(t);
+    const void* h = host_of(t, rg);
     if (h) return h;
     if (in_code(t)) return rv_interp(t);
     rt_fatal("jump to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
@@ -293,12 +298,12 @@ void rv_cexec(uint32_t pc) {
 
 static const void* interp(uint32_t pc) {
     uint32_t* const r = g_cpu.r;
-    const int plain = rv_is_plain(pc);
+    const int plain = rv_is_plain(pc), rg = rv_region(pc);
     const uint32_t sp = sp_in(plain);
     const void* h = NULL;
     COUNT(1, pc);
     for (int first = 1;; first = 0) {
-        if (!first && (h = host_of(pc))) break;
+        if (!first && (h = host_of(pc, rg))) break;
         const uint32_t w = word(pc);
         uint32_t rd, wr, v = 0;
         const int k = rv_info(w, &rd, &wr);
@@ -306,7 +311,7 @@ static const void* interp(uint32_t pc) {
             const uint32_t w2 = word(pc + 4);
             uint32_t rd2, wr2;
             const int k2 = rv_info(w2, &rd2, &wr2);
-            if (W_IS_LOAD(w) && k2 == K_OP && (wr & rd2) && !host_of(pc + 4) &&
+            if (W_IS_LOAD(w) && k2 == K_OP && (wr & rd2) && !host_of(pc + 4, rg) &&
                 !((W_OP(w) == 34 || W_OP(w) == 38) && (W_OP(w2) == 34 || W_OP(w2) == 38) && W_RT(w) == W_RT(w2))) {
                 /* the load delay: the next instruction still sees the old value */
                 const int d = dest(w);
@@ -341,10 +346,10 @@ static const void* interp(uint32_t pc) {
         step(pc + 4);
         if (!taken) { pc += 8; continue; }
         const int link = k == K_JAL || (k == K_JALR && W_RD(w) == 31) || (k == K_BRANCH && (W_RT(w) & 16) && W_OP(w) == 1);
-        if (link) r[31] = CODE_FN(host_of(pc + 8));
+        if (link) r[31] = CODE_FN(host_of(pc + 8, rg));
         if (k == K_JR || k == K_JALR) {
             sp_out(plain, sp);
-            return rv_indirect(t);
+            return rv_indirect(t, rg);
         }
         if (!link && t <= pc && rv_same_function(t, pc) && --g_cpu.budget < 0) rt_poll();
         pc = t;

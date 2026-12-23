@@ -23,10 +23,18 @@
 /* ---- RV32 ---- */
 typedef uint16_t jc;
 enum { X0 = 0, XRA = 1, HSP = 2, X5 = 5, T1 = 6, SPH = 8, BZ = 9, A0 = 10, A1 = 11, C0 = 14, C1 = 15, BUD = 26, DR = 27 };
-static const int8_t HM[32] = {
+static const int8_t HM0[32] = {
     /* zero at v0 v1 */ 0, -1, 10, 11, /* a0-a3 */ 12, 13, 16, 17, /* t0-t7 */ 7, 28, 29, 30, 31, -1, -1, -1,
     /* s0-s7 */ 18, 19, 20, 21, 22, 23, 24, 25, /* t8 t9 k0 k1 */ -1, -1, -1, -1, /* gp sp fp ra */ -1, -1, -1, 1,
 };
+/* The big renderer has places of its own (bench/regmap.py, from a run): what is read over GTE commands in registers C
+ * keeps. Nothing goes in or out of it but through gates (gate()) that move the registers; $sp is a data register there. */
+static const int8_t HM1[32] = {0, 10, 22, 8, 23, -1, -1, -1, 11, 29, 13, 28, 12, 20, 7, 21, 18, 24, 16, 31, 30, 17, -1, -1, 19, 25, -1, -1, -1, -1, -1, 1};
+#define NRG 2
+static const struct { uint32_t lo, hi; const int8_t* hm; } rgn[NRG] = {{0, 0, HM0}, {RV_RG1_LO, RV_RG1_HI, HM1}};
+static const int8_t* HM = HM0; /* the current one's */
+static int rg;
+int rv_region(uint32_t pc) { return pc >= rgn[1].lo && pc < rgn[1].hi; }
 static struct { jc *p, *end; int full, t1; /* the guest register that is in x6 too, or -1 */ } J;
 
 static uint32_t rvc(uint32_t i) { /* the 2-byte form of an instruction, 0 without one */
@@ -149,7 +157,7 @@ static void jal_to(int d, const void* t) { E4(jt(d, dist(t, J.p))); J.t1 = -1; }
 
 /* ---- the shared stubs ---- */
 static struct {
-    jc *save, *load, *cexec, *poll, *ind, *hle, *gte[2][40], *io[8], *xlat[2], *interp, *bad;
+    jc *save[NRG], *load[NRG], *cexec[NRG], *poll[NRG], *ind[NRG], *xlat[NRG][2], *interp[NRG], *hle, *gte[2][40], *io[8], *bad;
     void* exit;
 } U;
 static const struct { uint32_t w; void (*fn)(void), (*nf)(void); } gte_words[] = {
@@ -172,84 +180,97 @@ static void frame(int in) { /* the stub's link over a call */
     else { LW_(X5, 12, HSP); ADDI(HSP, HSP, 16); }
 }
 static void stubs(void) {
-    /* the guest's registers to g_cpu, and back (link x5; x6 kept) */
-    U.save = J.p;
-    for (int r = 1; r < 32; r++) if (HM[r] > 0) SW_(HM[r], R_OFF(r), BZ);
-    SUB(C0, SPH, DR);
-    SW_(C0, R_OFF(29), BZ);
-    SW_(BUD, BUD_OFF, BZ);
-    JALR(X0, X5, 0);
-    U.load = J.p;
-    for (int r = 1; r < 32; r++) if (HM[r] > 0) LW_(HM[r], R_OFF(r), BZ);
-    LW_(SPH, R_OFF(29), BZ);
-    ADD(SPH, SPH, DR);
-    LW_(BUD, BUD_OFF, BZ);
-    JALR(X0, X5, 0);
-    /* one instruction by the interpreter: its address after the call */
-    U.cexec = J.p;
-    frame(1);
-    jal_to(X5, U.save);
-    LW_(X5, 12, HSP);
-    E(IT(0, X5, 5, A0, 0x03)); /* LHU */
-    E(IT(2, X5, 5, A1, 0x03));
-    SLLI(A1, A1, 16);
-    ADD(A0, A0, A1);
-    call_c(CODE_FN(rv_cexec));
-    jal_to(X5, U.load);
-    frame(0);
-    JALR(X0, X5, 4);
-    /* a loop's poll */
-    U.poll = J.p;
-    frame(1);
-    jal_to(X5, U.save);
-    call_c(CODE_FN(rt_poll));
-    jal_to(X5, U.load);
-    frame(0);
-    JALR(X0, X5, 0);
-    /* on to the host address C returns */
-    jc* const go = J.p;
-    MV(T1, A0);
-    jal_to(X5, U.load);
-    JALR(X0, T1, 0);
-    /* a jump to x6: host code ($ra's kind), a guest address, or a BIOS call */
-    U.ind = J.p;
-    li(X5, CODE_FN(g_rv_lo));
-    SUB(X5, T1, X5);
-    li(C0, (uint32_t)(g_rv_hi - g_rv_lo));
-    E4(bt(BGEU, X5, C0, 8));
-    E4(IT(0, T1, 0, X0, 0x67));
-    for (int i = 0; i < RV_SEGS; i++) {
-        if (g_rv_seg[i].hi == g_rv_seg[i].lo) continue;
-        li(X5, g_rv_seg[i].lo);
-        SUB(X5, T1, X5);
-        li(C0, g_rv_seg[i].hi - g_rv_seg[i].lo);
-        jc* const no = J.p;
-        E4(0);
-        li(C0, CODE_FN(g_rv_seg[i].map));
-        ADD(C0, C0, X5);
-        LW_(C0, 0, C0);
-        jc* const none = J.p;
-        E4(0);
-        li(X5, CODE_FN(g_rv_lo));
-        ADD(C0, C0, X5);
-        JALR(X0, C0, 0);
-        put(no, bt(BGEU, X5, C0, dist(J.p, no)));
-        put(none, bt(BEQ, C0, X0, dist(J.p, none)));
+    jc* go[NRG];
+    for (int m = 0; m < NRG; m++) {
+        HM = rgn[m].hm;
+        /* the guest's registers to g_cpu, and back (link x5; x6 kept) */
+        U.save[m] = J.p;
+        for (int r = 1; r < 32; r++) if (HM[r] > 0) SW_(HM[r], m && r == 29 ? XSP_OFF : R_OFF(r), BZ);
+        if (!m) {
+            SUB(C0, SPH, DR);
+            SW_(C0, R_OFF(29), BZ);
+        }
+        SW_(BUD, BUD_OFF, BZ);
+        JALR(X0, X5, 0);
+        U.load[m] = J.p;
+        for (int r = 1; r < 32; r++) if (HM[r] > 0) LW_(HM[r], m && r == 29 ? XSP_OFF : R_OFF(r), BZ);
+        if (!m) {
+            LW_(SPH, R_OFF(29), BZ);
+            ADD(SPH, SPH, DR);
+        }
+        LW_(BUD, BUD_OFF, BZ);
+        JALR(X0, X5, 0);
+        /* one instruction by the interpreter: its address after the call */
+        U.cexec[m] = J.p;
+        frame(1);
+        jal_to(X5, U.save[m]);
+        LW_(X5, 12, HSP);
+        E(IT(0, X5, 5, A0, 0x03)); /* LHU */
+        E(IT(2, X5, 5, A1, 0x03));
+        SLLI(A1, A1, 16);
+        ADD(A0, A0, A1);
+        call_c(CODE_FN(rv_cexec));
+        jal_to(X5, U.load[m]);
+        frame(0);
+        JALR(X0, X5, 4);
+        /* a loop's poll */
+        U.poll[m] = J.p;
+        frame(1);
+        jal_to(X5, U.save[m]);
+        call_c(CODE_FN(rt_poll));
+        jal_to(X5, U.load[m]);
+        frame(0);
+        JALR(X0, X5, 0);
+        /* on to the host address C returns */
+        go[m] = J.p;
+        MV(T1, A0);
+        jal_to(X5, U.load[m]);
+        JALR(X0, T1, 0);
     }
-    ADDI(HSP, HSP, -16);
-    SW_(T1, 8, HSP);
-    jal_to(X5, U.save);
-    LW_(A0, 8, HSP);
-    ADDI(HSP, HSP, 16);
-    call_c(CODE_FN(rv_indirect));
-    jal_to(X0, go);
+    /* a jump to x6: host code ($ra's kind), a guest address, or a BIOS call */
+    for (int m = 0; m < NRG; m++) {
+        HM = rgn[m].hm;
+        U.ind[m] = J.p;
+        li(X5, CODE_FN(g_rv_lo));
+        SUB(X5, T1, X5);
+        li(C0, (uint32_t)(g_rv_hi - g_rv_lo));
+        E4(bt(BGEU, X5, C0, 8));
+        E4(IT(0, T1, 0, X0, 0x67));
+        for (int i = 0; i < RV_SEGS && !m; i++) {
+            if (g_rv_seg[i].hi == g_rv_seg[i].lo) continue;
+            li(X5, g_rv_seg[i].lo);
+            SUB(X5, T1, X5);
+            li(C0, g_rv_seg[i].hi - g_rv_seg[i].lo);
+            jc* const no = J.p;
+            E4(0);
+            li(C0, CODE_FN(g_rv_seg[i].map));
+            ADD(C0, C0, X5);
+            LW_(C0, 0, C0);
+            jc* const none = J.p;
+            E4(0);
+            li(X5, CODE_FN(g_rv_lo));
+            ADD(C0, C0, X5);
+            JALR(X0, C0, 0);
+            put(no, bt(BGEU, X5, C0, dist(J.p, no)));
+            put(none, bt(BEQ, C0, X0, dist(J.p, none)));
+        }
+        ADDI(HSP, HSP, -16);
+        SW_(T1, 8, HSP);
+        jal_to(X5, U.save[m]);
+        LW_(A0, 8, HSP);
+        ADDI(HSP, HSP, 16);
+        ADDI(A1, X0, m);
+        call_c(CODE_FN(rv_indirect));
+        jal_to(X0, go[m]);
+    }
+    HM = HM0;
     /* a replaced function (x6) */
     U.hle = J.p;
     ADDI(HSP, HSP, -16);
     SW_(XRA, 12, HSP);
-    jal_to(X5, U.save);
+    jal_to(X5, U.save[0]);
     JALR(XRA, T1, 0);
-    jal_to(X5, U.load);
+    jal_to(X5, U.load[0]);
     LW_(XRA, 12, HSP); /* (it may have called the game, with another $ra) */
     ADDI(HSP, HSP, 16);
     JALR(X0, XRA, 0);
@@ -270,9 +291,9 @@ static void stubs(void) {
     }
     /* a pointer (x6) that is not to KSEG0: its host address into C0 or C1; back to x5 (there a jump back, then the
      * access's guest address for the interpreter) */
-    for (int k = 0; k < 2; k++) {
-        const int c = k ? C1 : C0;
-        U.xlat[k] = J.p;
+    for (int q = 0; q < 2 * NRG; q++) {
+        const int k = q & 1, m = q >> 1, c = k ? C1 : C0;
+        U.xlat[m][k] = J.p;
         SLLI(T1, T1, 3); /* (without its segment) */
         SRLI(T1, T1, 3);
         LUI(c, 0u - 0x1F800000u);
@@ -293,15 +314,15 @@ static void stubs(void) {
         ADD(c, c, T1);
         JALR(X0, X5, 0);
         put(io, bt(BNE, c, X0, dist(J.p, io)));
-        U.interp = J.p;
+        U.interp[m] = J.p;
         E(IT(4, X5, 5, C0, 0x03));
         E(IT(6, X5, 5, C1, 0x03));
         SLLI(C1, C1, 16);
         ADD(T1, C0, C1);
-        jal_to(X5, U.save);
+        jal_to(X5, U.save[m]);
         MV(A0, T1);
         call_c(CODE_FN(rv_interp));
-        jal_to(X0, go);
+        jal_to(X0, go[m]);
     }
     /* C into the code (a0), until its $ra (exit's address) */
     static const uint8_t keep[] = {1, 8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
@@ -313,7 +334,7 @@ static void stubs(void) {
     LW_(X5, R_OFF(31), BZ);
     SW_(X5, 0, HSP);
     MV(T1, A0);
-    jal_to(X5, U.load);
+    jal_to(X5, U.load[0]);
     jc* const la = J.p;
     E4(0);
     E4(0);
@@ -321,7 +342,7 @@ static void stubs(void) {
     U.exit = J.p;
     put(la, (HI20(CODE_FN(J.p)) & 0xFFFFF000u) | XRA << 7 | 0x37);
     put(la + 2, IT(LO12(CODE_FN(J.p)), XRA, 0, XRA, 0x13));
-    jal_to(X5, U.save);
+    jal_to(X5, U.save[0]);
     LW_(X5, 0, HSP);
     SW_(X5, R_OFF(31), BZ);
     for (unsigned k = 0; k < sizeof keep; k++) LW_(keep[k], 4 + 4 * (int)k, HSP);
@@ -329,7 +350,7 @@ static void stubs(void) {
     JALR(X0, XRA, 0);
     U.bad = J.p; /* a branch out of the code */
     li(T1, 0xFFFFFFFCu);
-    jal_to(X0, U.ind);
+    jal_to(X0, U.ind[0]);
 }
 
 #ifdef RV_COUNT
@@ -355,7 +376,7 @@ typedef struct {
 static St S;
 typedef struct {
     jc *at, *resume;
-    uint8_t f3, a, b, k, reg, plain, hand;
+    uint8_t f3, a, b, k, reg, plain, hand, rg;
     uint32_t pc;
     St s;
 } Cold;
@@ -382,10 +403,25 @@ static const RvSeg* seg_of(uint32_t a) {
 static uint32_t word_at(uint32_t a) { const RvSeg* s = seg_of(a); return s ? s->w[(a - s->lo) >> 2] : 0xFFFFFFFFu; }
 static uint8_t flags_at(uint32_t a) { const RvSeg* s = seg_of(a); return s ? s->fl[(a - s->lo) >> 2] : F_DATA; }
 
+/* the ways into the renderer from outside: a gate each, made in the pass after it was asked for */
+RvGate g_rv_gate[8];
+int g_rv_ngate;
+uint32_t g_rv_rg1[(RV_RG1_HI - RV_RG1_LO) / 4];
+static int gates_grew;
+static const uint8_t* gate_to(uint32_t t) {
+    for (int i = 0; i < g_rv_ngate; i++)
+        if (g_rv_gate[i].addr == t) return g_rv_lo + g_rv_gate[i].at;
+    if (g_rv_ngate < 8) {
+        g_rv_gate[g_rv_ngate++] = (RvGate){t, 0};
+        gates_grew = 1;
+    }
+    return (uint8_t*)U.bad;
+}
 /* where a branch or call at pc to guest address t goes (this pass's, or the last one's if it is further on) */
 static const uint8_t* target(uint32_t t, uint32_t pc) {
     const RvSeg* s = seg_of(t);
     if (!s || (s->fl[(t - s->lo) >> 2] & F_DATA)) return (uint8_t*)U.bad;
+    if (rv_region(t) != rv_region(pc)) return rv_region(t) ? gate_to(t) : (uint8_t*)U.bad;
     if ((s->fl[(t - s->lo) >> 2] & F_HLE) && !rv_same_function(t, pc))
         for (unsigned i = 0; i < g_rv_nhle; i++)
             if (g_rv_hle[i].addr == t) return g_rv_lo + g_rv_hle[i].thunk;
@@ -671,7 +707,7 @@ static void cold_flush(int over) {
     jc* const j = J.p;
     if (over) E4(0);
     const St keep = S;
-    const int plain_ = plain, hand_ = hand;
+    const int plain_ = plain, hand_ = hand, rg_ = rg;
     for (int i = 0; i < ncold; i++) {
         Cold* c = &cold[i];
         const int32_t d = dist(J.p, c->at);
@@ -680,6 +716,8 @@ static void cold_flush(int over) {
         S = c->s;
         plain = c->plain;
         hand = c->hand;
+        rg = c->rg;
+        HM = rgn[rg].hm;
         for (uint32_t m = S.pend; m; m &= m - 1) mat(__builtin_ctz(m));
         if (S.hl) {
             /* (as hl_flush, by x5 x6 alone: C0 may be the other pointer) */
@@ -689,7 +727,7 @@ static void cold_flush(int over) {
         }
         if (HM[c->reg] > 0) MV(T1, HM[c->reg]);
         else LW_(T1, off_of(c->reg), BZ);
-        jal_to(X5, U.xlat[c->k]);
+        jal_to(X5, U.xlat[rg][c->k]);
         jal_to(X0, c->resume);
         EH(c->pc & 0xFFFF);
         EH(c->pc >> 16);
@@ -698,6 +736,8 @@ static void cold_flush(int over) {
     S = keep;
     plain = plain_;
     hand = hand_;
+    rg = rg_;
+    HM = rgn[rg].hm;
     ncold = 0;
     if (over && !J.full) put(j, jt(X0, dist(J.p, j)));
 }
@@ -709,7 +749,7 @@ static void cexec(uint32_t pc) { /* the interpreter does this one */
     for (uint32_t m = S.pend; m; m &= m - 1) mat(__builtin_ctz(m));
     if (S.hl) hl_flush(pc, 0);
     if (S.lock) SW_(C1, TMP_OFF, BZ);
-    jal_to(X5, U.cexec);
+    jal_to(X5, U.cexec[rg]);
     EH(pc & 0xFFFF);
     EH(pc >> 16);
     if (S.lock) LW_(C1, TMP_OFF, BZ);
@@ -761,7 +801,7 @@ static int place(uint32_t pc, int rs, int32_t imm, int* off) {
             } else {
                 if (ncold == COLD_MOST) { J.full = 1; return -1; }
                 Cold* q = &cold[ncold++];
-                *q = (Cold){.k = (uint8_t)k, .reg = (uint8_t)rs, .plain = (uint8_t)plain, .hand = (uint8_t)hand, .pc = cur, .s = S};
+                *q = (Cold){.k = (uint8_t)k, .reg = (uint8_t)rs, .plain = (uint8_t)plain, .hand = (uint8_t)hand, .rg = (uint8_t)rg, .pc = cur, .s = S};
                 if (fl & F_SCRATCH) {
                     SRLI(c, h, 10);
                     LUI(X5, 0x7E000);
@@ -1184,7 +1224,7 @@ static void to(uint32_t t, int counted) { /* a jump; counted: a loop's way back 
     if (counted) {
         ADDI(BUD, BUD, -1);
         branch_to(BGE, BUD, X0, t);
-        jal_to(X5, U.poll);
+        jal_to(X5, U.poll[rg]);
     }
     jump_to(X0, t);
 }
@@ -1239,7 +1279,7 @@ static int control(void) {
     case K_JALR: {
         const int h = held ? C1 : use(rs, T1);
         if (h != T1) MV(T1, h);
-        jal_to(W_RD(w) ? XRA : X0, U.ind);
+        jal_to(W_RD(w) ? XRA : X0, U.ind[rg]);
         reset();
         return W_RD(w) != 0;
     }
@@ -1249,7 +1289,7 @@ static int control(void) {
             const int h = held ? C1 : use(rs, T1);
             if (h != T1) MV(T1, h);
         }
-        jal_to(X0, U.ind);
+        jal_to(X0, U.ind[rg]);
         return 0;
     }
 }
@@ -1261,6 +1301,33 @@ static int load_delay(uint32_t pc) { /* the next instruction reads what this one
     if (rv_info(n, &r2, &wr2) != K_OP || !(wr & r2) || (flags_at(pc + 4) & (F_LABEL | F_DATA))) return 0;
     if ((W_OP(w) == 34 || W_OP(w) == 38) && (W_OP(n) == 34 || W_OP(n) == 38) && W_RT(w) == W_RT(n)) return 0;
     return 1;
+}
+
+/* the renderer's gates: out (its last return: $ra leads there), and in, for each way */
+#define GATE_RA (TMP_OFF + 12)
+static void gates(void) {
+    const int8_t *const a = HM0, *const b = rgn[1].hm;
+    const uint32_t out_at = CODE_FN(J.p);
+    for (int r = 1; r < 31; r++) if (b[r] > 0 && b[r] != a[r] && r != 29) SW_(b[r], R_OFF(r), BZ);
+    for (int r = 1; r < 31; r++) if (a[r] > 0 && b[r] != a[r]) LW_(a[r], R_OFF(r), BZ);
+    LW_(SPH, R_OFF(29), BZ);
+    ADD(SPH, SPH, DR);
+    LW_(XRA, GATE_RA, BZ);
+    JALR(X0, XRA, 0);
+    for (int i = 0; i < g_rv_ngate; i++) {
+        g_rv_gate[i].at = (uint32_t)((uint8_t*)J.p - g_rv_lo);
+        for (int r = 1; r < 31; r++) if (a[r] > 0 && b[r] != a[r]) SW_(a[r], R_OFF(r), BZ);
+        SUB(T1, SPH, DR);
+        SW_(T1, R_OFF(29), BZ);
+        SW_(T1, XSP_OFF, BZ);
+        SW_(XRA, GATE_RA, BZ);
+        for (int r = 1; r < 31; r++) if (b[r] > 0 && b[r] != a[r] && r != 29) LW_(b[r], R_OFF(r), BZ);
+        li(b[31] > 0 ? b[31] : T1, out_at);
+        if (b[31] <= 0) SW_(T1, R_OFF(31), BZ);
+        else if (b[29] > 0) SUB(b[29], SPH, DR);
+        fix(FX_J, 0, 0, X0, g_rv_gate[i].addr);
+        E4(0);
+    }
 }
 
 #ifdef RV_COUNT /* bench: how often each stretch of code runs, and its length */
@@ -1286,6 +1353,8 @@ static void pass(void) {
     g_rv_nstretch = g_rv_ngte = 0;
 #endif
     nfix = ncold = 0;
+    rg = 0;
+    HM = HM0;
     memset(&N, 0, sizeof N);
     for (int si = 0; si < nseg; si++) {
         RvSeg* const s = &g_rv_seg[si];
@@ -1298,6 +1367,14 @@ static void pass(void) {
             const uint8_t fl = s->fl[i];
             if (fl & F_DATA) { pc += 4; falls = 0; continue; }
             cur = pc;
+            if (rv_region(pc) != rg) {
+                cold_flush(0);
+                reset();
+                rg = rv_region(pc);
+                HM = rgn[rg].hm;
+                falls = 0;
+                if (rg) gates();
+            }
             plain = rv_is_plain(pc);
             hand = rv_in(rv_hand, RV_HAND_N, pc);
             if ((fl & F_LABEL) && falls) finish(pc, 0);
@@ -1329,7 +1406,7 @@ static void pass(void) {
             }
 #ifdef RT_TRACE_CALLS
             if ((fl & F_LABEL) && !rv_same_function(pc, pc - 4)) {
-                jal_to(X5, U.cexec);
+                jal_to(X5, U.cexec[rg]);
                 EH(pc & 0xFFFF | 1);
                 EH(pc >> 16);
             }
@@ -1339,9 +1416,9 @@ static void pass(void) {
 #endif
             after = 0;
             for (int p = 0; p < RV_PLAIN_SP_N; p++)
-                if (rv_plain_sp[p][0] == pc) { SUB(T1, SPH, DR); SW_(T1, XSP_OFF, BZ); }
+                if (rv_plain_sp[p][0] == pc && !rg) { SUB(T1, SPH, DR); SW_(T1, XSP_OFF, BZ); }
             if (pc - g_rv_interp_range[0] < g_rv_interp_range[1] - g_rv_interp_range[0]) {
-                jal_to(X5, U.interp);
+                jal_to(X5, U.interp[rg]);
                 E4(0);
                 EH(pc & 0xFFFF);
                 EH(pc >> 16);
@@ -1461,6 +1538,7 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
             f += (rv_code[i][1] - rv_code[i][0]) >> 2;
         }
         ram_d = CODE_FN(g_ram) - 0x80000000u;
+        g_rv_ngate = 0;
         labels();
         lv_mem = calloc(words, 4);
         if (lv_mem) {
@@ -1476,12 +1554,19 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
             stubs();
             pass();
             if (J.full) break;
-            if (resolve() && passno > 1) { rc = 0; break; }
+            gates_grew = 0;
+            if (resolve() && passno > 1 && !gates_grew) { rc = 0; break; }
         }
         /* only the places the code can be entered stay in the maps; a replaced function's is the runtime's */
         for (int i = 0; i < nseg; i++)
             for (uint32_t k = 0; k < (g_rv_seg[i].hi - g_rv_seg[i].lo) >> 2; k++)
                 if (!(g_rv_seg[i].fl[k] & F_LABEL) || (g_rv_seg[i].fl[k] & F_DATA)) g_rv_seg[i].map[k] = 0;
+        /* the renderer's are for its own code only */
+        for (uint32_t pc = RV_RG1_LO; pc < RV_RG1_HI; pc += 4) {
+            uint32_t* const q = &seg_of(pc)->map[(pc - seg_of(pc)->lo) >> 2];
+            g_rv_rg1[(pc - RV_RG1_LO) >> 2] = *q;
+            *q = 0;
+        }
         for (unsigned h = 0; h < g_rv_nhle; h++) {
             const RvSeg* s = seg_of(g_rv_hle[h].addr);
             if (s) s->map[(g_rv_hle[h].addr - s->lo) >> 2] = g_rv_hle[h].thunk;

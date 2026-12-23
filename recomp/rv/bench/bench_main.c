@@ -203,6 +203,8 @@ void rv_code_sync(void* code, uint32_t bytes) {
     for (int i = 0; i < RV_SEGS; i++)
         for (uint32_t a = g_rv_seg[i].lo; a < g_rv_seg[i].hi; a += 4)
             if (g_rv_seg[i].map[(a - g_rv_seg[i].lo) >> 2]) fprintf(f, "%08x %x\n", (unsigned)a, (unsigned)g_rv_seg[i].map[(a - g_rv_seg[i].lo) >> 2]);
+    for (uint32_t a = RV_RG1_LO; a < RV_RG1_HI; a += 4)
+        if (g_rv_rg1[(a - RV_RG1_LO) >> 2]) fprintf(f, "%08x %x\n", (unsigned)a, (unsigned)g_rv_rg1[(a - RV_RG1_LO) >> 2]);
     fclose(f);
 }
 #endif
