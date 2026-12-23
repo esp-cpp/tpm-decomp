@@ -263,6 +263,9 @@ void hle_MemCardSync(void) {
  * is skipped (the caller ignores the result). */
 #include <stdlib.h>
 int rt_dispatch_known(uint32_t addr);
+#ifdef RT_RV
+void rv_overlay_loaded(void);
+#endif
 void hle_CallOverlay(void) {
     int movies = rt_movies_on();
     if (getenv("RT_MOVIES")) movies = atoi(getenv("RT_MOVIES"));
@@ -271,6 +274,9 @@ void hle_CallOverlay(void) {
         V0 = 0;
         return;
     }
+#ifdef RT_RV
+    rv_overlay_loaded();
+#endif
     uint32_t gp = g_cpu.r[28], ra = g_cpu.r[31];
     SW(0x1F800000u, gp);
     SW(0x1F800004u, ra);

@@ -1,5 +1,29 @@
 # bare-metal start for qemu-system-riscv32 -M virt: stack, FPU on, .bss cleared, main()
 	.section .boot, "ax"
+	.globl _boot
+_boot:
+	li t0, 0x30000000         # the PCI devices: the test device (1B36:0005), its RAM (BAR 2, 64 MB)
+	li t1, 0x00051B36
+1:	lw t2, 0(t0)
+	beq t2, t1, 2f
+	li t2, 0x8000
+	add t0, t0, t2
+	j 1b
+2:	li t1, 0x48000000         # at 0x48000000
+	sw t1, 0x18(t0)
+	sw zero, 0x1C(t0)
+	lw t1, 4(t0)
+	ori t1, t1, 2
+	sw t1, 4(t0)
+	la t0, __image_load       # the program into it
+	la t1, __image_start
+	la t2, __image_end
+3:	lw t3, 0(t0)
+	sw t3, 0(t1)
+	addi t0, t0, 4
+	addi t1, t1, 4
+	bltu t1, t2, 3b
+	fence.i
 	lui t0, %hi(_start)
 	jr %lo(_start)(t0)
 	.section .text.start

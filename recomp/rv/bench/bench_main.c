@@ -79,6 +79,19 @@ void rt_trace_call(uint32_t a) {
     if (g_now >= calls_to) { fclose(calls); exit(0); }
 }
 #endif
+/* --snap FILE FROM: guest RAM and the scratchpad with each line from a frame on (ramdiff.py); --polls FROM TO N: at every
+ * Nth poll between two times instead */
+static FILE* snap;
+static uint32_t watch, watch_was; /* --watch ADDR: when a word changes (at the next poll) */
+static uint32_t snap_from, snap_n, snap_every;
+static uint64_t snap_t0, snap_t1;
+static void snapshot(uint32_t n) {
+    const uint32_t h[4] = {n, (uint32_t)g_now, (uint32_t)(uintptr_t)g_ram, (uint32_t)(uintptr_t)g_scratch};
+    fwrite(h, 1, sizeof h, snap);
+    fwrite(g_ram, 1, RAM_SIZE, snap);
+    fwrite(g_scratch, 1, SCRATCH_SIZE, snap);
+    fflush(snap);
+}
 /* --ram FILE FROM TO: guest RAM at each poll between two times (g_now): a checksum a page; and the RAM itself at the
  * first poll from FROM on to FILE.0 */
 static FILE* ramlog;
@@ -90,6 +103,15 @@ void __wrap_rt_poll(void) {
 #ifdef RV_COUNT
     const uint64_t i0 = instret() - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd);
 #endif
+    if (watch) {
+        const uint32_t v = LW(watch);
+        if (v != watch_was) printf("WATCH %08x: %08x now %llu\n", (unsigned)watch, (unsigned)v, (unsigned long long)g_now);
+        watch_was = v;
+    }
+    if (snap && snap_every && g_now >= snap_t0) {
+        if (snap_n++ % snap_every == 0) snapshot(snap_n - 1);
+        if (g_now >= snap_t1) { fclose(snap); exit(0); }
+    }
     if (ram_name && g_now >= ram_from) {
         if (!ramlog) {
             char n[64];
@@ -120,7 +142,11 @@ int plat_read_sector(uint32_t lba, uint8_t* out) {
     return fread(out, 1, 2352, disc) == 2352 ? 0 : -1;
 }
 uint32_t plat_disc_sectors(void) { return disc_sectors; }
-void* plat_alloc(uint32_t size) { void* p = aligned_alloc(4096, (size + 4095) & ~4095u); if (p) memset(p, 0, size); return p; }
+void* plat_alloc(uint32_t size) {
+    void* p = aligned_alloc(4096, (size + 4095) & ~4095u);
+    if (p) memset(p, 0, size);
+    return p;
+}
 void plat_free(void* p) { free(p); }
 void plat_sleep_us(uint32_t us) { (void)us; }
 void plat_gpu_kick(void) {}
@@ -158,6 +184,7 @@ void plat_display_ready(const RtDisplay* d) {
                (unsigned long long)g_now, (double)(n - last) / 1e6,
                (double)(n - last - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd - last_other)) / 1e6);
         last_other = g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd;
+        if (snap && !snap_every && f >= snap_from) snapshot(f);
         if (nwords) {
             printf("   words");
             for (int i = 0; i < nwords; i++) printf(" %08x", (unsigned)LW(words[i]));
@@ -209,6 +236,11 @@ void plat_code_sync(void* code, uint32_t bytes) {
 #endif
 
 int main(void) {
+#ifdef RT_RV
+    /* nothing at the PlayStation's addresses (256 MB, 16 MB): an access there traps, as on the board */
+    __asm__ volatile("csrw pmpaddr0, %0; csrw pmpaddr1, %1; csrw pmpcfg0, %2" : :
+                     "r"(0x80000000u >> 2 | 0x1FFFFFFu), "r"(0x1FFFFFu), "r"(0x9898u));
+#endif
     static char buf[8192];
     char* a[300];
     int n = 0;
@@ -224,6 +256,14 @@ int main(void) {
         else if (!strcmp(a[i], "--every")) every = (uint32_t)atoi(a[++i]);
         else if (!strcmp(a[i], "--vram")) vram_file = a[++i];
         else if (!strcmp(a[i], "--movies")) rt_set_movies(1);
+        else if (!strcmp(a[i], "--snap") && i + 2 < n) { snap = fopen(a[i + 1], "wb"); snap_from = (uint32_t)atoi(a[i + 2]); i += 2; }
+        else if (!strcmp(a[i], "--watch")) watch = strtoul(a[++i], NULL, 16);
+        else if (!strcmp(a[i], "--polls") && i + 3 < n) {
+            snap_t0 = strtoull(a[i + 1], NULL, 0);
+            snap_t1 = strtoull(a[i + 2], NULL, 0);
+            snap_every = (uint32_t)atoi(a[i + 3]);
+            i += 3;
+        }
         else if (!strcmp(a[i], "--ram") && i + 3 < n) {
             ram_name = a[i + 1];
             ram_from = strtoull(a[i + 2], NULL, 0);

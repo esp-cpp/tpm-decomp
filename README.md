@@ -39,9 +39,11 @@ translated ones one at a time.
 
 Decompilation status: the executable is split (splat) and rebuilds byte-identical from
 `INCLUDE_ASM` stubs; PSY-Q library functions are identified by signature; the
-disc's file system is understood. First C: `main` and the file layer
-(`File_Init` and its table rebasing), correct but a few instructions off
-matching, so they build under `NON_MATCHING` (the port build) only. See
+disc's file system is understood. First C: `main`, the file layer, the sound channels, some of the
+animation and text; most of it is correct but a few instructions off matching,
+so it builds under `NON_MATCHING` (the port build) only. The Tab5's build runs
+these functions in place of the translated ones
+([recomp/README.md](recomp/README.md)). See
 [docs/LAYOUT.md](docs/LAYOUT.md) for everything known about the image and the
 disc, and [docs/PLAN.md](docs/PLAN.md) for the road map.
 
@@ -82,6 +84,8 @@ tools/psyq_match.py disks/us/SLUS_008.84 /tmp/sigs --union --symbols config/symb
 4. if it will not match after reasonable effort, keep the C anyway, guarded:
    `#ifndef NON_MATCHING` / `INCLUDE_ASM(...)` / `#else` / C / `#endif`.
    The port builds with `NON_MATCHING`; correct C is what it needs.
+5. have it run: `recomp/native.us.txt`, and check it against the original on
+   live data ([recomp/README.md](recomp/README.md)).
 
 Renaming a function: add it to `config/symbols.us.txt`, rename its
 `INCLUDE_ASM` line in `src/`, then `rm -rf asm && make setup` (splat files
@@ -100,6 +104,7 @@ the asm of functions it does not see in an `INCLUDE_ASM` under
 | `tools/fdiff.py` | one function of the build against the original, instruction by instruction |
 | `tools/recomp.py` | the static recompiler (see [recomp/](recomp/README.md)) |
 | `tools/rv_config.py` | the addresses the RISC-V translator needs (`recomp/rv/rv_config_us.h`) |
+| `tools/rv_syms.py` | the game's names for decompiled C that runs with it (`recomp/rv/rv_syms_us.S`) |
 
 ## License
 

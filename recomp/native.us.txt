@@ -1,0 +1,21 @@
+# Decompiled functions (src/, NON_MATCHING) that run in place of the translated ones (recomp/rv): address, name, number
+# of arguments, v for no result; "hw" if the function talks to the hardware (rv/bench does not run it twice to compare)
+0x80011AF0 File_RebaseFiles 3 v
+0x80011B74 File_RebaseStreams 3 v
+0x80011BF8 File_Init 0 v
+0x800126A8 func_800126A8 2 v
+0x800127D0 func_800127D0 1 v hw
+0x8001289C func_8001289C 1
+0x8001480C func_8001480C 0 hw
+0x80015B10 func_80015B10 2
+0x8002138C func_8002138C 1
+0x8002A37C func_8002A37C 3 v
+0x8002DBD8 func_8002DBD8 0 hw
+0x8002E42C func_8002E42C 1 v
+0x8002E658 func_8002E658 0 v
+0x8002E68C func_8002E68C 1 v
+0x8002E718 func_8002E718 2
+0x8002E984 func_8002E984 1
+0x80030228 func_80030228 4
+0x80042E0C func_80042E0C 0
+0x8004E50C func_8004E50C 1

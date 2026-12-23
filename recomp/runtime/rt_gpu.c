@@ -862,7 +862,11 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
  * Over the in-game bench (vblanks 1000..4600 unpaced) the game's thread
  * takes 56.1 s instead of 58.6. */
 #define LIST_END 0xFFFFFFFFu
-extern uint8_t* const g_ram; /* (recomp_rt.h's; it clashes with psyz's headers) */
+#ifdef RT_RV /* (recomp_rt.h's; it clashes with psyz's headers) */
+extern uint8_t g_ram[];
+#else
+extern uint8_t* const g_ram;
+#endif
 
 #define PAGE_WORDS (0x200000u / 4096u / 32u)
 static void pages_publish(uint32_t* pages) {
