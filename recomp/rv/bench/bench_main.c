@@ -199,7 +199,21 @@ uint16_t plat_pad_buttons(int port) {
 static uint32_t words[16]; /* --word ADDR: printed with each line */
 static int nwords;
 static int level = -1; /* --level N: what the title's menu starts (D_800B3BDA: it puts 0 there, and gives it back in the end) */
-void plat_vblank(void) { if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
+/* how long the sound effects' voices are heard: a build with decompiled functions is not at the same time as one
+ * without, so its sound is another one, but this has to be about the same (func_800127D0 once cut them all off) */
+static uint32_t voices_on, voice_was[24];
+static uint64_t voices_heard;
+static void voices(void) {
+    for (int v = 6; v < 24; v++) {
+        const uint32_t e = __real_mem_read_slow(0x1F801C00u + 16u * (uint32_t)v + 12, 2) & 0xFFFF; /* (its envelope) */
+        voices_on += e && !voice_was[v];
+        voices_heard += e != 0;
+        voice_was[v] = e;
+    }
+}
+void plat_vblank(void) {
+    voices();
+    if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
 void plat_display_ready(const RtDisplay* d) {
     static uint32_t f;
     static uint64_t last, last_other;
@@ -222,6 +236,7 @@ void plat_display_ready(const RtDisplay* d) {
         fflush(stdout);
     }
     if (f >= max_frames) {
+        printf("VOICES: %u sounds, heard for %llu frames\n", (unsigned)voices_on, (unsigned long long)voices_heard);
 #ifdef RV_COUNT
         FILE* o = fopen("counts.txt", "w"); /* for counts.py */
         for (uint32_t i = 0; i < g_rv_nstretch; i++) {
