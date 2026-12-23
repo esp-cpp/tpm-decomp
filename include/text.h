@@ -31,7 +31,8 @@ typedef struct {
     /* 0x54 */ u32 right;  /* not further than this, if */
     /* 0x58 */ s32 clip;
     /* 0x5C */ s32 clipped;
-} TextState;
+    /* 0x60 */ s32 unk60[3];
+} TextState; /* size = 0x6C */
 AT(TextState, clut, 0x2E);
 AT(TextState, right, 0x54);
 extern TextState D_800B3BCC;
