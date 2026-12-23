@@ -41,7 +41,11 @@ typedef struct {
     int16_t zsf3, zsf4;    /* 29, 30 */
     uint32_t flag;         /* 31 */
 } RtGte;
+#ifdef RT_RV
+#include "rv_zone.h"
+#else
 extern RtGte g_gte;
+#endif
 
 void rt_gte_command(uint32_t cmd);
 void rt_gte_reset(void);

@@ -15,12 +15,11 @@
 extern "C" {
 #endif
 
-typedef struct {
-    uint32_t r[32];
-    uint32_t hi, lo;
-    int32_t budget; /* back-edges until the next rt_poll() */
-} Cpu;
+#include "rt_cpu.h"
+#include "rt_gte.h" /* (with RT_RV: g_cpu, g_gte and g_scratch, rv/rv_zone.h) */
+#ifndef RT_RV
 extern Cpu g_cpu;
+#endif
 
 /* Guest RAM: 2 MB. The 1 KB scratchpad is its own array at a fixed
  * address (a constant base for the generated code, no pointer to reload). */
@@ -34,7 +33,9 @@ extern uint8_t* g_ram;
 #else
 extern uint8_t* const g_ram;
 #endif
+#ifndef RT_RV
 extern uint8_t g_scratch[SCRATCH_SIZE];
+#endif
 
 uint32_t mem_read_slow(uint32_t a, int size);
 void mem_write_slow(uint32_t a, uint32_t v, int size);
@@ -227,7 +228,6 @@ RT_INLINE void DIVU(uint32_t rs, uint32_t rt, uint32_t* hi, uint32_t* lo) {
 
 /* The GTE (rt_gte.h): register moves inline, commands in rt_gte.c.
  * RT_GTE_CHECK builds run psyz's GTE in lockstep and report differences. */
-#include "rt_gte.h"
 #ifdef RT_GTE_CHECK
 uint32_t rt_gtec_dr(unsigned idx);
 void rt_gtec_dw(unsigned idx, uint32_t v);
@@ -259,6 +259,9 @@ RT_INLINE void rt_leave_(int* d) { g_shadow_n = *d; }
     __attribute__((cleanup(rt_leave_))) int shadow_d_ = g_shadow_n;         \
     if (g_shadow_n < 256) g_shadow[g_shadow_n] = (a);                       \
     if (++g_shadow_n > g_shadow_max) g_shadow_max = g_shadow_n
+#elif defined(RT_TRACE_CALLS) /* rv/bench: each function entered */
+void rt_trace_call(uint32_t a);
+#define RT_ENTER(a) rt_trace_call(a)
 #else
 #define RT_ENTER(a) do { } while (0)
 #endif
@@ -280,6 +283,12 @@ uint32_t rt_mfc0(int reg);
 void rt_mtc0(int reg, uint32_t v);
 void rt_rfe(void);
 void rt_poll(void);
+#ifndef RT_RV
+#define RT_RA_IS(a) (g_cpu.r[31] == (a)) /* called from there */
+#else
+int rv_ra_is(uint32_t a);
+#define RT_RA_IS(a) rv_ra_is(a)
+#endif
 
 typedef struct {
     uint32_t addr;

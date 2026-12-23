@@ -1,0 +1,247 @@
+/* The recompiled game on a bare RV32 machine (QEMU's virt, semihosting), to compare builds of its code: the
+ * run is deterministic, so two builds that agree print the same lines.
+ *
+ *   args.txt: <SLUS_008.84> <disc.bin> [--frames N] [--every N] [--vram FILE] [--press F:MASK]... [--movies]
+ *
+ * One line every N vblanks: a CRC of VRAM, of the SPU's output so far, of guest RAM (which differs between
+ * builds that keep other return addresses on the guest's stack), the emulated time, the instructions run. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../runtime/recomp_rt.h"
+#include "../../runtime/rt_platform.h"
+#include "../../runtime/rt_internal.h"
+
+/* (the runtime's switches: --env NAME for each to be 1) */
+static const char* envs[8];
+static int nenv;
+char* bench_getenv(const char* n) { for (int i = 0; i < nenv; i++) if (!strcmp(envs[i], n)) return "1"; return NULL; }
+
+static FILE* disc;
+static uint32_t disc_sectors, audio_crc, max_frames = 600, every = 60;
+static const char* vram_file;
+static struct { uint32_t frame; uint16_t buttons; } presses[80];
+static int npresses;
+
+static uint32_t crc_table[256];
+static uint32_t crc(const void* data, size_t n, uint32_t c) {
+    const uint8_t* p = data;
+    if (!crc_table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t k = i;
+            for (int j = 0; j < 8; j++) k = (k & 1) ? 0xEDB88320u ^ (k >> 1) : k >> 1;
+            crc_table[i] = k;
+        }
+    c = ~c;
+    while (n--) c = crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return ~c;
+}
+static uint64_t instret(void) {
+    uint32_t h, l, h2;
+    do { __asm__ volatile("rdinstreth %0; rdinstret %1; rdinstreth %2" : "=r"(h), "=r"(l), "=r"(h2)); } while (h != h2);
+    return (uint64_t)h << 32 | l;
+}
+
+/* --io FILE FROM N: the accesses to the hardware, to compare two builds' (linked with --wrap) */
+static FILE* io;
+static uint32_t io_from, io_n, io_at;
+uint32_t __real_mem_read_slow(uint32_t a, int size);
+void __real_mem_write_slow(uint32_t a, uint32_t v, int size);
+static void io_log(char k, uint32_t a, uint32_t v, int size) {
+    if (io && io_at++ >= io_from && io_at <= io_from + io_n)
+        fprintf(io, "%c%d %08x %08x now %llu budget %d\n", k, size, (unsigned)a, (unsigned)v, (unsigned long long)g_now, (int)g_cpu.budget);
+    if (io && io_at == io_from + io_n) { fclose(io); io = NULL; }
+}
+uint32_t __wrap_mem_read_slow(uint32_t a, int size) {
+    const uint32_t v = __real_mem_read_slow(a, size);
+    io_log('R', a, v, size);
+    return v;
+}
+void __wrap_mem_write_slow(uint32_t a, uint32_t v, int size) {
+    io_log('W', a, v, size);
+    __real_mem_write_slow(a, v, size);
+}
+
+#ifdef RT_TRACE_CALLS
+/* --calls FILE FROM TO: the functions entered between two times */
+static FILE* calls;
+static uint64_t calls_from, calls_to;
+void rt_trace_call(uint32_t a) {
+    if (!calls || g_now < calls_from) return;
+    fprintf(calls, "%08x now %llu budget %d\n", (unsigned)a, (unsigned long long)g_now, (int)g_cpu.budget);
+    if (g_now >= calls_to) { fclose(calls); exit(0); }
+}
+#endif
+/* --ram FILE FROM TO: guest RAM at each poll between two times (g_now): a checksum a page; and the RAM itself at the
+ * first poll from FROM on to FILE.0 */
+static FILE* ramlog;
+static const char* ram_name;
+static uint64_t ram_from, ram_to;
+void __real_rt_poll(void);
+void __wrap_rt_poll(void) {
+    if (ram_name && g_now >= ram_from) {
+        if (!ramlog) {
+            char n[64];
+            snprintf(n, sizeof n, "%s.0", ram_name);
+            FILE* f = fopen(n, "wb");
+            fwrite(g_ram, 1, RAM_SIZE, f);
+            fclose(f);
+            ramlog = fopen(ram_name, "wb");
+        }
+        uint32_t c[514] = {(uint32_t)g_now, (uint32_t)(g_now >> 32)};
+        for (int p = 0; p < 512; p++) {
+            uint32_t h = 0;
+            const uint32_t* w = (const uint32_t*)(g_ram + 4096 * p);
+            for (int i = 0; i < 1024; i++) h = (h << 5 | h >> 27) * 5u + w[i];
+            c[2 + p] = h;
+        }
+        fwrite(c, 1, sizeof c, ramlog);
+        if (g_now >= ram_to) { fclose(ramlog); exit(0); }
+    }
+    __real_rt_poll();
+}
+
+int plat_read_sector(uint32_t lba, uint8_t* out) {
+    if (lba >= disc_sectors || fseek(disc, (long)lba * 2352, SEEK_SET)) return -1;
+    return fread(out, 1, 2352, disc) == 2352 ? 0 : -1;
+}
+uint32_t plat_disc_sectors(void) { return disc_sectors; }
+void* plat_alloc(uint32_t size) { void* p = aligned_alloc(4096, (size + 4095) & ~4095u); if (p) memset(p, 0, size); return p; }
+void plat_free(void* p) { free(p); }
+void plat_sleep_us(uint32_t us) { (void)us; }
+void plat_gpu_kick(void) {}
+void plat_gpu_idle(void) {}
+void plat_gpu_wake_producer(void) {}
+void plat_gpu_boost_helper(int on) { (void)on; }
+void plat_pause_wait(void) {}
+const char* plat_memcard_path(int port) { (void)port; return NULL; }
+void plat_audio(const int16_t* s, int frames) { audio_crc = crc(s, (size_t)frames * 4, audio_crc); }
+uint64_t plat_time_us(void) { return instret(); } /* (only g_rt_prof's: what drawing and sound take) */
+uint16_t plat_pad_buttons(int port) {
+    if (port) return 0;
+    uint32_t f = rt_frame_count();
+    uint16_t b = 0;
+    for (int i = 0; i < npresses; i++)
+        if (f >= presses[i].frame && f < presses[i].frame + 10) b |= presses[i].buttons;
+    return b;
+}
+static uint32_t words[16]; /* --word ADDR: printed with each line */
+static int nwords;
+void plat_vblank(void) {}
+void plat_display_ready(const RtDisplay* d) {
+    static uint32_t f;
+    static uint64_t last, last_other;
+    (void)d;
+    f++;
+    if (f % every == 0 || f >= max_frames) {
+        const uint64_t n = instret();
+        printf("F %5u vram %08x audio %08x ram %08x now %llu  %.1f M instructions, %.1f the game's\n", (unsigned)f,
+               (unsigned)crc(g_rt_vram, 1024 * 512 * 2, 0), (unsigned)audio_crc, (unsigned)crc(g_ram, RAM_SIZE, 0),
+               (unsigned long long)g_now, (double)(n - last) / 1e6,
+               (double)(n - last - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd - last_other)) / 1e6);
+        last_other = g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd;
+        if (nwords) {
+            printf("   words");
+            for (int i = 0; i < nwords; i++) printf(" %08x", (unsigned)LW(words[i]));
+            printf("\n");
+        }
+        last = instret();
+        fflush(stdout);
+    }
+    if (f >= max_frames) {
+        if (vram_file) {
+            FILE* o = fopen(vram_file, "wb");
+            if (o) { fwrite(g_rt_vram, 2, 1024 * 512, o); fclose(o); }
+        }
+        exit(0);
+    }
+}
+
+#ifdef RT_RV
+void* rv_code_alloc(uint32_t bytes) { return plat_alloc(bytes); }
+#include "../rv.h"
+/* (rv.code, rv.map: the code and where each label's is, for dis.py) */
+void rv_code_sync(void* code, uint32_t bytes) {
+    __asm__ volatile("fence.i");
+    FILE* f = fopen("rv.code", "wb");
+    if (f) { fwrite(code, 1, bytes, f); fclose(f); }
+    f = fopen("rv.map", "w");
+    if (!f) return;
+    fprintf(f, "%08x\n", (unsigned)(uintptr_t)code);
+    for (int i = 0; i < RV_SEGS; i++)
+        for (uint32_t a = g_rv_seg[i].lo; a < g_rv_seg[i].hi; a += 4)
+            if (g_rv_seg[i].map[(a - g_rv_seg[i].lo) >> 2]) fprintf(f, "%08x %x\n", (unsigned)a, (unsigned)g_rv_seg[i].map[(a - g_rv_seg[i].lo) >> 2]);
+    fclose(f);
+}
+#endif
+
+int main(void) {
+    static char buf[8192];
+    char* a[300];
+    int n = 0;
+    FILE* f = fopen("args.txt", "r");
+    if (!f) { printf("no args.txt\n"); return 1; }
+    while (n < 300 && fgets(buf + strlen(buf), (int)(sizeof buf - strlen(buf)), f)) {} /* one argument a line */
+    fclose(f);
+    for (char* t = strtok(buf, "\n"); t && n < 300; t = strtok(NULL, "\n")) a[n++] = t;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    rt_set_movies(0);
+    for (int i = 2; i < n; i++) {
+        if (!strcmp(a[i], "--frames")) max_frames = (uint32_t)atoi(a[++i]);
+        else if (!strcmp(a[i], "--every")) every = (uint32_t)atoi(a[++i]);
+        else if (!strcmp(a[i], "--vram")) vram_file = a[++i];
+        else if (!strcmp(a[i], "--movies")) rt_set_movies(1);
+        else if (!strcmp(a[i], "--ram") && i + 3 < n) {
+            ram_name = a[i + 1];
+            ram_from = strtoull(a[i + 2], NULL, 0);
+            ram_to = strtoull(a[i + 3], NULL, 0);
+            i += 3;
+        }
+#ifdef RT_TRACE_CALLS
+        else if (!strcmp(a[i], "--calls") && i + 3 < n) {
+            calls = fopen(a[i + 1], "w");
+            calls_from = strtoull(a[i + 2], NULL, 0);
+            calls_to = strtoull(a[i + 3], NULL, 0);
+            i += 3;
+        }
+#endif
+#ifdef RT_RV
+        else if (!strcmp(a[i], "--interp") && i + 2 < n) {
+            extern uint32_t g_rv_interp_range[2];
+            g_rv_interp_range[0] = strtoul(a[i + 1], NULL, 16);
+            g_rv_interp_range[1] = strtoul(a[i + 2], NULL, 16);
+            i += 2;
+        }
+#endif
+        else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
+        else if (!strcmp(a[i], "--env") && nenv < 8) envs[nenv++] = a[++i];
+        else if (!strcmp(a[i], "--io") && i + 3 < n) {
+            io = fopen(a[i + 1], "w");
+            io_from = (uint32_t)atoi(a[i + 2]);
+            io_n = (uint32_t)atoi(a[i + 3]);
+            i += 3;
+        }
+        else if (!strcmp(a[i], "--press")) {
+            char* c = strchr(a[++i], ':');
+            if (c && npresses < 80) {
+                presses[npresses].frame = (uint32_t)atoi(a[i]);
+                presses[npresses++].buttons = (uint16_t)strtoul(c + 1, NULL, 0);
+            }
+        }
+    }
+    f = fopen(a[0], "rb");
+    if (!f) { printf("no %s\n", a[0]); return 1; }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t* exe = malloc((size_t)size);
+    if (fread(exe, 1, (size_t)size, f) != (size_t)size) return 1;
+    fclose(f);
+    disc = fopen(a[1], "rb");
+    if (!disc) { printf("no %s\n", a[1]); return 1; }
+    fseek(disc, 0, SEEK_END);
+    disc_sectors = (uint32_t)(ftell(disc) / 2352);
+    rt_boot(exe, (uint32_t)size);
+    return 0;
+}

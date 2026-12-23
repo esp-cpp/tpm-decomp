@@ -7,7 +7,9 @@
 /* (internal RAM measured slower than cached PSRAM for the P4's cores: these
  * stay in the bundle's .bss, which goes to PSRAM) */
 #define RT_HOT
+#ifndef RT_RV
 RT_HOT RtGte g_gte;
+#endif
 
 #define FLAG_MAC1_OVF_POS (1u << 30)
 #define FLAG_MAC2_OVF_POS (1u << 29)

@@ -15,7 +15,9 @@
 /* (internal RAM measured slower than cached PSRAM for the P4's cores: these
  * stay in the bundle's .bss, which goes to PSRAM) */
 #define RT_HOT
+#ifndef RT_RV
 RT_HOT Cpu g_cpu;
+#endif
 int g_trace;
 #ifdef RT_DEBUG
 uint32_t g_shadow[256];
@@ -42,11 +44,13 @@ const char* rt_where(void) {
 #endif
 }
 RT_HOT uint8_t* g_ram;
+#ifndef RT_RV
 uint8_t g_scratch[SCRATCH_SIZE] __attribute__((aligned(64)));
+#endif
 
 #ifdef RT_SITES
 /* what each access site touched (recomp.py --sites): written at exit to
- * $RT_SITES_OUT as "pc mask" lines (1 RAM, 2 scratchpad, 4 the rest) */
+ * $RT_SITES_OUT as "pc mask" lines (1 RAM, 2 scratchpad, 4 the rest; and 8 RAM through KSEG1, 16 through KUSEG) */
 #define SITE_BITS 18
 static struct { uint32_t pc, mask; } sites[1u << SITE_BITS];
 static void sites_dump(void) {
@@ -60,7 +64,7 @@ static void sites_dump(void) {
 void rt_site(uint32_t pc, uint32_t a) {
     static int once;
     if (!once) { once = 1; atexit(sites_dump); }
-    const uint32_t m = ram_off(a) >= 0 ? 1u : scr_off(a) < SCRATCH_SIZE ? 2u : 4u;
+    const uint32_t m = ram_off(a) >= 0 ? (a >> 29 == 5 ? 9u : a >> 31 ? 1u : 17u) : scr_off(a) < SCRATCH_SIZE ? 2u : 4u;
     uint32_t k = (pc >> 2) & ((1u << SITE_BITS) - 1);
     while (sites[k].pc && sites[k].pc != pc) k = (k + 1) & ((1u << SITE_BITS) - 1);
     sites[k].pc = pc;
@@ -68,6 +72,7 @@ void rt_site(uint32_t pc, uint32_t a) {
 }
 #endif
 
+#ifndef RT_RV /* (with it: rv/rv_rt.c) */
 /* ---- names, for logs ---- */
 const char* rt_name(uint32_t a) {
     static char buf[4][16];
@@ -94,8 +99,10 @@ static void (*find_func(uint32_t a))(void) {
     return NULL;
 }
 
+#endif
 void rt_fatal(const char* fmt, ...) __attribute__((noreturn));
 
+#ifndef RT_RV
 void rt_dispatch(uint32_t t) {
     if (t == 0xA0 || t == 0xB0 || t == 0xC0) {
         rt_bios(t, g_cpu.r[9]);
@@ -173,6 +180,8 @@ void rt_jump_ind(uint32_t t, uint32_t pc) {
     check_indirect(t);
     rt_jump(t, pc);
 }
+
+#endif
 
 /* tools/recomp.py --check: the registers in `keep` must come back from the
  * call at pc as they went in */
@@ -398,6 +407,9 @@ void rt_known_miss(uint32_t a) {
 }
 #endif
 
+#ifdef RT_RV
+void rv_boot(void); /* the game's code, from g_ram */
+#endif
 /* ---- boot ---- */
 /* everything rt_boot takes from plat_alloc, in bytes and allocations (the
  * platform adds its own alignment to each), so a platform can set aside one
@@ -447,6 +459,9 @@ void rt_boot(const uint8_t* exe, uint32_t size) {
     memcpy(g_ram + (t_addr & (RAM_SIZE - 1)), exe + 0x800, t_size);
     hw_reset();
     rt_gte_reset();
+#ifdef RT_RV
+    rv_boot();
+#endif
     rt_bios_init();
     memset(&g_cpu, 0, sizeof g_cpu);
     g_cpu.r[28] = gp0;
