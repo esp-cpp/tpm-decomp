@@ -40,4 +40,13 @@ __asm__(".include \"include/labels.inc\"\n");
 
 #endif /* !defined(M2CTX) && !defined(PERMUTER) */
 
+/* A function's address that is stored or compared: FN(8002E42C). Where the game's code is translated that is the address
+ * its own pointers have, in guest RAM (recomp/rv/rv.h); a decompiled function's name would be the C's own. */
+#ifdef TPM_PORT
+extern unsigned char g_ram[];
+#define FN(ADDRESS) ((void*)(g_ram + (0x##ADDRESS & 0x1FFFFF)))
+#else
+#define FN(ADDRESS) ((void*)func_##ADDRESS)
+#endif
+
 #endif /* INCLUDE_ASM_H */

@@ -289,12 +289,25 @@ static void stubs(void) {
         ADDI(HSP, HSP, 16);
         JALR(X0, XRA, 0);
     }
-    /* and the way back: C calls translated code (x6: its offset) */
+    /* and the way back: C calls translated code, by its address in guest RAM (rv_stamp's words are there; x6: after
+     * them). Its code: the map's word for it, a map for each of the two segments one after the other */
     {
         static const uint8_t kept[] = {XRA, SPH, BZ, BUD, RLOW};
         g_rv_call = (void (*)(void))(void*)J.p;
         ADDI(HSP, HSP, -32);
         for (int k = 0; k < 5; k++) SW_(kept[k], 28 - 4 * k, HSP);
+        const RvSeg *const a = &g_rv_seg[0], *const b = &g_rv_seg[1];
+        li(X5, RT_PTR(a->lo) + 8);
+        SUB(T1, T1, X5);
+        li(X5, a->hi - a->lo);
+        jc* const first = J.p;
+        E4(0);
+        li(X5, (CODE_FN(b->map) - CODE_FN(a->map)) - (b->lo - a->lo));
+        ADD(T1, T1, X5);
+        put(first, bt(BLTU, T1, X5, dist(J.p, first)));
+        li(X5, CODE_FN(a->map));
+        ADD(T1, T1, X5);
+        LW_(T1, 0, T1);
         li(BZ, CODE_FN(&g_rv_page.z));
         li(RLOW, LOW);
         LW_(SPH, R_OFF(29), BZ);

@@ -8,26 +8,25 @@
     .size g_ram, 0x200000
 g_ram:
     .skip 0x200000
-/* the game's variables in it */
+/* the game's variables in it, and its functions: called there too (rv.h) */
 .macro VAR name, at
     .globl \name
     .set \name, g_ram + \at
 .endm
-/* functions that are translated: by their code's place in the map (g_rv_call: rv_xlate.c) */
-.macro FUNC name, word
+/* a hand-written function */
+.macro HAND name, at
     .section .text.\name, "ax"
     .globl \name
     .type \name, @function
 \name:
-    lui t1, %hi(g_rv_map + 4 * \word)
-    lw t1, %lo(g_rv_map + 4 * \word)(t1)
+    la t1, g_ram + \at + 8
     lui t0, %hi(g_rv_call)
     lw t0, %lo(g_rv_call)(t0)
     jr t0
 .endm
 
-FUNC CdIntToPos, 86423
-FUNC CdPosToInt, 86488
+VAR CdIntToPos, 0x6465C
+VAR CdPosToInt, 0x64760
 VAR D_80077B36, 0x77B36
 VAR D_8007858C, 0x7858C
 VAR D_8007A0EC, 0x7A0EC
@@ -43,17 +42,17 @@ VAR D_800B546C, 0xB546C
 VAR D_800B57AC, 0xB57AC
 VAR D_800B7024, 0xB7024
 VAR D_800B70C0, 0xB70C0
-FUNC SpuSetKey, 87714
-FUNC SpuSetVoiceAttr, 88185
-FUNC SquareRoot0, 91737
-FUNC func_8001359C, 3431
-FUNC func_8002E3C8, 30962
-FUNC func_8002E5E0, 31096
-FUNC func_8002E88C, 31267
-FUNC func_8002EA8C, 31395
-FUNC func_8002FE68, 32666
-FUNC func_80030004, 32769
-FUNC func_80065C48, 87826
+VAR SpuSetKey, 0x65A88
+VAR SpuSetVoiceAttr, 0x661E4
+HAND SquareRoot0, 0x69964
+VAR func_8001359C, 0x1359C
+VAR func_8002E3C8, 0x2E3C8
+VAR func_8002E5E0, 0x2E5E0
+VAR func_8002E88C, 0x2E88C
+VAR func_8002EA8C, 0x2EA8C
+VAR func_8002FE68, 0x2FE68
+VAR func_80030004, 0x30004
+VAR func_80065C48, 0x65C48
 VAR g_DiscFileSectors, 0x7793C
 VAR g_FileTable, 0x715A0
 VAR g_MovieTable, 0x776E8

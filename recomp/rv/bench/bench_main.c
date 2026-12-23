@@ -213,6 +213,10 @@ void plat_display_ready(const RtDisplay* d) {
             FILE* o = fopen(vram_file, "wb");
             if (o) { fwrite(g_rt_vram, 2, 1024 * 512, o); fclose(o); }
         }
+#ifdef RV_CHECK
+        extern void rv_checked(void);
+        rv_checked();
+#endif
         exit(0);
     }
 }
