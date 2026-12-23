@@ -608,7 +608,7 @@ static void trials(int i, uint32_t n, const Rest* r, const char* what, int count
         for (int k = 0; k < h->args; k++) {
             uint32_t p = 0;
             for (int q = 0; q < 50 && !p; q++) {
-                const int j = i + (int)rnd(41) - 20;
+                const int j = q < 25 ? i + (int)rnd(41) - 20 : (int)rnd(g_rv_nhle); /* (its neighbors', or anybody's) */
                 if (j >= 0 && j < (int)g_rv_nhle && g_rv_hle[j].args > 0 && calls[j]) p = given[j][rnd(4)];
                 else if (u->ng) { const uint32_t a = rv_host(u->g[rnd(u->ng)].a) & ~3u; if (ptr(a)) p = rnd(2) ? a : *(uint32_t*)a; }
             }

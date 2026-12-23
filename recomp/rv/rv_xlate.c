@@ -318,6 +318,11 @@ static void stubs(void) {
         ADDI(SPH, SPH, -48); /* (the callee's: the arguments' places, twelve) */
         for (int k = 0; k < 4; k++) SW_(14 + k, 16 + 4 * k, SPH);
         for (int k = 0; k < 4; k++) { LW_(X5, 32 + 4 * k, HSP); SW_(X5, 32 + 4 * k, SPH); }
+#ifdef RV_CHECK /* (what is called is the original there: t2 as C says it is, and what is in it then; include/text.h) */
+        extern int32_t leftOver;
+        li(X5, CODE_FN(&leftOver));
+        LW_(HM0[10], 0, X5);
+#endif
         MV(17, 13);
         MV(16, 12);
         MV(13, 11);
@@ -325,6 +330,10 @@ static void stubs(void) {
         li(X5, CODE_FN(g_rv_lo));
         ADD(T1, T1, X5);
         JALR(XRA, T1, 0);
+#ifdef RV_CHECK
+        li(X5, CODE_FN(&leftOver));
+        SW_(HM0[10], 0, X5);
+#endif
         SW_(BUD, BUD_OFF, BZ);
         ADDI(SPH, SPH, 48);
         SW_(SPH, R_OFF(29), BZ);
