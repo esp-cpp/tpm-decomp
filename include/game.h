@@ -19,7 +19,8 @@
  * address of what is next. In the port the game's addresses are the host's, all in the same 16 MB. */
 #ifdef TPM_PORT
 extern u8 g_rv_page[];
-#define ADDR24(WORD) ((void*)(((u32)(WORD) & 0xFFFFFF) | ((u32)g_ram & 0xFF000000)))
+static inline void* ADDR24_(u32 at) { return at != 0 ? (void*)(at | ((u32)g_ram & 0xFF000000)) : NULL; }
+#define ADDR24(WORD) ADDR24_((u32)(WORD) & 0xFFFFFF)
 #define SCRATCH(OFFSET) ((void*)(g_rv_page + 4096 + (OFFSET)))
 #else
 #define ADDR24(WORD) ((void*)((u32)(WORD) & 0xFFFFFF))

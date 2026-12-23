@@ -26,6 +26,7 @@ options:
   undefined_syms_auto_path: build/us/undefined_syms_auto.txt
   find_file_boundaries: yes
   use_legacy_include_asm: no
+  generate_asm_macros_files: no
   asm_jtbl_label_macro: jlabel
   disassemble_all: yes
   gp_value: 0x8008630C
@@ -44,7 +45,36 @@ segments:
     align: 4
     subalign: 4
     subsegments:
-      - [0x800, c, game]
+      - [0x800, c, pad]
+      - [0x1850, c, video]
+      - [0x22F0, c, file]
+      - [0x24A4, c, heap]
+      - [0x2694, c, spu]
+      - [0x31B8, c, load]
+      - [0x3A18, c, music]
+      - [0x5064, c, stream]
+      - [0x5BBC, c, text]
+      - [0x675C, c, menu1]
+      - [0x9358, c, menu2]
+      - [0xD068, c, menu3]
+      - [0xF51C, c, memcard]
+      - [0x101CC, c, effects]
+      - [0x13ED8, c, main]
+      - [0x1551C, c, object1]
+      - [0x19058, c, object2]
+      - [0x1A214, c, body]
+      - [0x1DC00, c, sound]
+      - [0x1F7C0, c, anim]
+      - [0x20E7C, c, task]
+      - [0x219A0, c, actor1]
+      - [0x25848, c, actor2]
+      - [0x293B4, c, actor3]
+      - [0x30818, c, actor4]
+      - [0x34F9C, c, actor5]
+      - [0x38B3C, c, actor6]
+      - [0x3CF0C, c, hud]
+      - [0x3EDC4, c, level]
+      - [0x428D0, c, hand1]
       # Hand-written asm modules inside .text keep data next to their code;
       # spimdisasm frames these as instructions, so they are carved out raw.
       - [0x47F34, textbin, D_80057734] # u32 = 1, read by func_80028EE0

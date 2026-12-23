@@ -10,6 +10,8 @@ typedef unsigned short u16;
 typedef signed int s32;
 typedef unsigned int u32;
 
+#define ABS(X) ((X) < 0 ? -(X) : (X))
+
 #ifndef NULL
 #define NULL ((void*)0)
 #endif

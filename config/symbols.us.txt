@@ -18,3 +18,12 @@ g_DiscFileSectors = 0x8007793C; // size:0x10
 g_StreamTable002 = 0x800771A8;
 g_MovieTable = 0x800776E8;
 __main = 0x8005E280; // type:func
+// (functions the splitter does not find by itself)
+func_80010BEC = 0x80010BEC; // type:func
+func_80057264 = 0x80057264; // type:func
+func_80057398 = 0x80057398; // type:func
+func_800573D8 = 0x800573D8; // type:func
+func_800573FC = 0x800573FC; // type:func
+func_8005740C = 0x8005740C; // type:func
+func_80057418 = 0x80057418; // type:func
+func_8005765C = 0x8005765C; // type:func

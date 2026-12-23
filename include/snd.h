@@ -3,6 +3,28 @@
 
 #include "common.h"
 
+/* ---- libspu ---- */
+typedef struct {
+    s16 left, right;
+} SpuVolume;
+typedef struct {
+    /* 0x00 */ u32 voice; /* a bit for each */
+    /* 0x04 */ u32 mask;  /* which of these are set */
+    /* 0x08 */ SpuVolume volume;
+    /* 0x0C */ s32 unkC[13];
+} SpuVoiceAttr;
+#define SPU_VOICE_VOLL 1
+#define SPU_VOICE_VOLR 2
+#define SPU_VOICE_ALL 0xF
+void SpuSetVoiceAttr(SpuVoiceAttr* attr);
+typedef struct {
+    /* 0x00 */ u32 mask;
+    /* 0x04 */ SpuVolume volume;
+    /* 0x08 */ s32 unk8[8];
+} SpuCommonAttr; /* size = 0x28 */
+void SpuSetKey(s32 on, u32 voices);
+
+/* ---- the game's ---- */
 /* The 24 SPU voices as the game sees them (g_SndChannels). A sound may follow something that moves: its position is
  * read from there until the sound is over or too far away. */
 typedef struct {
@@ -21,7 +43,7 @@ typedef struct {
 } SndChannel; /* size = 0x34 */
 
 #define SND_FIXED 0x20      /* stays where it started */
-#define SND_LOOPS 0x40000 /* goes on after its voice is done */
+#define SND_LOOPS 0x40000 /* plays on and on */
 
 /* who hears them */
 typedef struct {
@@ -32,7 +54,7 @@ typedef struct {
 
 extern SndChannel D_800B70C0[24];
 extern SndListener D_800B7024;
-extern u32 D_80098CB8; /* a bit for each voice that is done */
+extern u32 D_80098CB8; /* a bit for each voice in use */
 
 s32 func_8001289C(s32 voice);
 s32 func_8002E984(s32 voice);
@@ -41,6 +63,10 @@ void func_8002E42C(SndChannel* ch);
 s32 func_8002E718(s32 voice, s32 moved);
 void func_8002E88C(s32 voice, s16* at, s16* listener);
 s32 SquareRoot0(s32 n);
+void func_800126A8(s32 voice, SpuVolume* volume);                          /* a voice's volume, */
+void func_8001271C(s32 voice, SpuVolume* volume);                          /* asked for */
+void func_8002E49C(s32 what, s32 value);                                   /* for the next one with SND_OWN_VOLUME */
+s32 func_8002E4F0(s32 unused, s32 id, s16* owner, s16* at, s32 flags);     /* a sound begins */
 
 /* a sound of the level's, or one made up for a call */
 typedef struct {
