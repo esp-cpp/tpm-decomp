@@ -88,10 +88,11 @@ Next for the recompiled game:
       memory as it is (2026-12-23)
 - [x] decompiled C in place of translated functions (`recomp/native.us.txt`),
       each checked against the one it replaces, call by call
-      (`recomp/rv/bench`, `RV_CHECK`): 19 so far
-- [ ] function pointers for C (the state machines call through them)
-- [ ] the rest, by what they are for: sound, animation, text and menus, the
-      actors, the levels; the GTE's and the renderer's hand-written code last
+      (`recomp/rv/bench`, `RV_CHECK`): 96 so far, of 860
+- [x] function pointers for C (2026-12-23)
+- [ ] the rest, by what they are for: sound and animation (mostly done), text
+      and menus, effects, the actors, the levels; the GTE's and the renderer's
+      hand-written code last
 - [x] MDEC (movies) and XA-ADPCM (the movies' audio; in-game speech and
       music come through ordinary reads): the movies play natively
       (`recomp/runtime/rt_movie.c`)

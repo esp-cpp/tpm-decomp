@@ -129,18 +129,28 @@ ones. They are compiled as they are, with `TPM_PORT` and `NON_MATCHING`
 (`INCLUDE_ASM` is nothing there): the game's structures are where the C looks
 for them, since its pointers are the host's.
 
-- `tools/rv_syms.py` makes `rv/rv_syms_us.S`: the game's variables as places in
-  guest RAM, and the functions C calls that are still translated.
-- A call from translated code to C, or back, is a few moves (the arguments;
-  results and the registers a function keeps are the same ones), so C can
-  replace a function in the middle of anything.
-- Not yet: calls through function pointers in C (the game's are addresses of
-  MIPS code).
+- `tools/rv_syms.py` makes `rv/rv_syms_us.S`: the game's variables, and its
+  functions that are still translated, as places in guest RAM.
+- A call from translated code to C, or back, is a few moves (the arguments,
+  up to twelve; results and the registers a function keeps are the same
+  ones), so C can replace a function in the middle of anything.
+- **Pointers to functions**: the game's are the functions' addresses in guest
+  RAM. Nothing runs the MIPS code there any more, so the first two words of
+  each function are a jump into its translation: C calls such a pointer as it
+  is. Where C stores or compares a function's address, that is `FN(8002E42C)`
+  (`include/include_asm.h`). Not the hand-written code's functions, which have
+  tables between them; C calls those by name only.
 
-To add one: write it in `src/`, add its line, run `tools/rv_config.py` and
-`tools/rv_syms.py`, and build the bench with `-DRV_CHECK=1000`: each call then
-runs the C and the original from the same memory, and what they leave and
-return is compared.
+To add one: write it in `src/`, add its line, run `rv/names.sh`, and then
+`rv/bench/check.sh` (both want `DISC`): the game runs on QEMU, in all its
+levels, and each call of a decompiled function runs the C and the original
+from the same memory and compares what they leave and return.
+`rv/bench/cover.py` tells which functions run in those cases, and how much of
+each: 592 of 860 do, and not every branch of them. What does not run there is
+only as right as it was read.
+
+What a comparison shows that is no mistake: an uninitialised part of a
+structure on the stack (`func_8002FA44`).
 
 ## The runtime (`runtime/`)
 

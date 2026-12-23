@@ -76,9 +76,10 @@ tools/psyq_match.py disks/us/SLUS_008.84 /tmp/sigs --union --symbols config/symb
 ## Decompiling a function
 
 1. pick an `INCLUDE_ASM` line in `src/*.c`; its asm is in
-   `asm/us/nonmatchings/<file>/<func>.s`;
-2. replace it with C (m2c is a good first draft:
-   `m2c asm/us/nonmatchings/game/func_XXXXXXXX.s`);
+   `asm/us/nonmatchings/<file>/<func>.s`, and `tools/show.py <func>` shows it
+   as pseudo-C, short enough to read a whole subsystem at once;
+2. replace it with C. What several functions share is in `include/`
+   (`game.h`: the level, actors' skeletons, animation, drawing; `snd.h`);
 3. `make`: it must still print `OK`. `tools/fdiff.py <func>` shows the built
    function against the original, instruction by instruction.
 4. if it will not match after reasonable effort, keep the C anyway, guarded:
@@ -102,6 +103,7 @@ the asm of functions it does not see in an `INCLUDE_ASM` under
 | `tools/gte_words.py` | post-split pass: GTE commands as raw `.word`s (their encodings are not all canonical) |
 | `tools/setup_toolchain.sh` | fetch / build the toolchain |
 | `tools/fdiff.py` | one function of the build against the original, instruction by instruction |
+| `tools/show.py` | a function of the original as compact pseudo-C, to read |
 | `tools/recomp.py` | the static recompiler (see [recomp/](recomp/README.md)) |
 | `tools/rv_config.py` | the addresses the RISC-V translator needs (`recomp/rv/rv_config_us.h`) |
 | `tools/rv_syms.py` | the game's names for decompiled C that runs with it (`recomp/rv/rv_syms_us.S`) |
