@@ -380,7 +380,7 @@ uint32_t g_rv_ngte;
 uint32_t g_rv_interp_range[2];
 
 /* ---- the pass ---- */
-enum { F_LABEL = 1, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32, F_FACT = 64, F_IO = 128 };
+enum { F_LABEL = 1, F_PTR = 2, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32, F_FACT = 64, F_IO = 128 };
 typedef struct {
     uint32_t known, pend;      /* registers with a constant (the guest's); not in its place yet */
     uint32_t raw;              /* the constant is a number, whatever it looks like */
@@ -422,6 +422,7 @@ static const RvSeg* seg_of(uint32_t a) {
 static uint32_t word_at(uint32_t a) { const RvSeg* s = seg_of(a); return s ? s->w[(a - s->lo) >> 2] : 0xFFFFFFFFu; }
 static uint8_t flags_at(uint32_t a) { const RvSeg* s = seg_of(a); return s ? s->fl[(a - s->lo) >> 2] : F_DATA; }
 
+static int site_at(uint32_t pc) { return flags_at(pc) & F_PTR ? rv_ptr_site(pc) : P_NONE; } /* (rv.h) */
 /* the ways into the renderer from outside: a gate each, made in the pass after it was asked for */
 RvGate g_rv_gate[8];
 int g_rv_ngate;
@@ -848,7 +849,7 @@ static int place(uint32_t pc, int rs, int32_t imm, int* off) {
     int k = S.ck[0] == rs ? 0 : S.ck[1] == rs ? 1 : -1, base;
     if (k >= 0) { N.cached++; S.last = (uint8_t)k; base = CREG(k); }
     else {
-        const int marked = rv_ptr_site(pc) == P_MARKED;
+        const int marked = site_at(pc) == P_MARKED;
         base = HM[rs];
         if (base <= 0 || marked) { /* (a copy) */
             k = cache();
@@ -1021,7 +1022,7 @@ static void alu(uint32_t pc, uint32_t w) {
         S.ok |= ok << d;
         return;
     }
-    const int site = op ? P_NONE : rv_ptr_site(pc);
+    const int site = op ? P_NONE : site_at(pc);
     if (!op && !sh && !site && (fn == 33 || fn == 32 || fn == 37 || fn == 38) && KN(rt) && !KV(rt)) { move(d, rs); return; }
     if (!op && !sh && !site && (fn == 33 || fn == 32 || fn == 37 || fn == 38) && KN(rs) && !KV(rs)) { move(d, rt); return; }
     int a = sh ? 0 : use(rs, T1);
@@ -1147,7 +1148,7 @@ static void plain_op(uint32_t pc, int hold) {
         if (b < 0) { if (hold) J.full = 1; io(pc, w); return; }
         const int h = hold ? T1 : rt ? dst(rt) : X5;
         E(IT(off, b, f3[op - 32], h, 0x03));
-        if (op == 35 && rv_ptr_site(pc) == P_MARK) { LUI(X5, 0x80000000u); E(RT(0, X5, h, 6, h)); }
+        if (op == 35 && site_at(pc) == P_MARK) { LUI(X5, 0x80000000u); E(RT(0, X5, h, 6, h)); }
         if (rt && !hold) done(rt, h);
         return;
     }
@@ -1156,7 +1157,7 @@ static void plain_op(uint32_t pc, int hold) {
         const int b = place(pc, rs, W_IMM(w), &off);
         if (b < 0) { io(pc, w); return; }
         int v = use(rt, T1);
-        const int site = op == 43 ? rv_ptr_site(pc) : P_NONE;
+        const int site = op == 43 ? site_at(pc) : P_NONE;
         if (site == P_LINK) { SLLI(T1, v, 8); SRLI(T1, T1, 8); v = T1; }
         if (site == P_MARK) {
             const int bit = v == T1 ? X5 : T1;
@@ -1312,7 +1313,7 @@ static int control(void) {
         if (op == 5 && rs == rt) return 1;
         if (held) a = C1;
         else a = use(rs, T1);
-        if (rv_ptr_site(pc) == P_SIGN) { SLLI(X5, a, 1); a = X5; }
+        if (site_at(pc) == P_SIGN) { SLLI(X5, a, 1); a = X5; }
         switch (op) {
         case 1: f3 = rt & 1 ? BGE : BLT; break;
         case 4: case 5: f3 = op == 4 ? BEQ : BNE; if (!held) b = use(rt, X5); break;
@@ -1550,6 +1551,12 @@ static void labels(void) {
     MARK(rv_labels, RV_LABELS_N, F_LABEL)
     MARK(rv_known, RV_KNOWN_N, F_KNOWN)
     MARK(rv_io, RV_IO_N, F_IO)
+    MARK(rv_ptr24_at, RV_PTR24_AT_N, F_PTR)
+    MARK(rv_link_at, RV_LINK_AT_N, F_PTR)
+    MARK(rv_sign_at, RV_SIGN_AT_N, F_PTR)
+    MARK(rv_mark_at, RV_MARK_AT_N, F_PTR)
+    MARK(rv_marked_at, RV_MARKED_AT_N, F_PTR)
+    for (int i = 0; i < RV_TAG_AT_N; i++) { const uint32_t a = rv_tag_at[i] & ~1u; MARK(&a, 1, F_PTR) }
     for (int q = 0; q < RV_FACTS_N; q++) MARK(rv_facts[q], 1, F_FACT)
     for (unsigned h = 0; h < g_rv_nhle; h++) MARK(&g_rv_hle[h].addr, 1, F_LABEL | F_HLE)
 }
