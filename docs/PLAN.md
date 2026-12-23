@@ -81,8 +81,12 @@ a time (same entry address, same register conventions).
 
 Next for the recompiled game:
 
-- [ ] the Tab5: first run, then performance (rasterizer on the second core,
-      as the MGS port does)
+- [x] the Tab5: 25 to 30 fps in the levels
+- [x] a program with nothing of the game in it: `recomp/rv` translates the
+      executable on the player's disc when it starts (2026-12-22)
+- [ ] decompiled C in place of translated functions (`hle.us.txt`'s way: the
+      translator calls a native function at an address), each checked against
+      the translated one by `recomp/rv/bench`
 - [x] MDEC (movies) and XA-ADPCM (the movies' audio; in-game speech and
       music come through ordinary reads): the movies play natively
       (`recomp/runtime/rt_movie.c`)

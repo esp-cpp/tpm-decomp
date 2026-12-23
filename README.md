@@ -14,14 +14,16 @@ Two goals, in this order:
    [tab5-emu](https://github.com/esp-cpp/tab5-emu), the way its Metal Gear
    Solid port runs [mgs_reversing](https://github.com/FoxdieTeam/mgs_reversing).
 
-**The game runs** (natively, on the desktop and the Tab5) through a static
-recompilation of the whole executable: see [recomp/](recomp/README.md).
-The recompiler translates the executable mechanically into C, so its output
-is the game's code in another form. It is generated at build time from your
-own copy of `SLUS_008.84` and is never committed or distributed. That is a
-stopgap: the aim is the matching decompilation below, which can replace the
-recompiled code one function at a time until the port builds entirely from
-hand-written source. Contributions are very welcome.
+**The game runs** (natively, on the desktop and the Tab5) by translating the
+whole executable mechanically: see [recomp/](recomp/README.md). On the
+desktop it becomes C, at build time, from your own copy of `SLUS_008.84`; that
+C is the game's code in another form and is never committed or distributed.
+On the Tab5 the program translates the executable on your own disc image to
+RISC-V machine code each time it starts, so it has nothing of the game in it
+and can be shared; you need the disc. Either is a stopgap: the aim is the
+matching decompilation below, which can replace the translated code one
+function at a time until the port builds entirely from hand-written source.
+Contributions are very welcome.
 
 https://github.com/user-attachments/assets/a1001e13-553d-4048-aa23-dba5409316e3
 
@@ -29,11 +31,11 @@ https://github.com/user-attachments/assets/a1001e13-553d-4048-aa23-dba5409316e3
 <img src="docs/images/tpm-conference.jpg" width="32%"> <img src="docs/images/tpm-corridor.jpg" width="32%"> <img src="docs/images/tpm-pause.jpg" width="32%">
 </p>
 
-On the M5Stack Tab5 (ESP32-P4, two 360 MHz RISC-V cores) it plays at about
-27 fps in the levels against the game's 30, with sound, music, speech, the
+On the M5Stack Tab5 (ESP32-P4, two 360 MHz RISC-V cores) it plays at 25 to
+30 fps in the levels against the game's 30, with sound, music, speech, the
 full-motion movies (MDEC + XA) and save states. The
 decompilation below continues alongside it; decompiled functions can replace
-recompiled ones one at a time.
+translated ones one at a time.
 
 Decompilation status: the executable is split (splat) and rebuilds byte-identical from
 `INCLUDE_ASM` stubs; PSY-Q library functions are identified by signature; the
@@ -97,6 +99,7 @@ the asm of functions it does not see in an `INCLUDE_ASM` under
 | `tools/setup_toolchain.sh` | fetch / build the toolchain |
 | `tools/fdiff.py` | one function of the build against the original, instruction by instruction |
 | `tools/recomp.py` | the static recompiler (see [recomp/](recomp/README.md)) |
+| `tools/rv_config.py` | the addresses the RISC-V translator needs (`recomp/rv/rv_config_us.h`) |
 
 ## License
 

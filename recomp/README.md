@@ -10,6 +10,12 @@ Nothing generated is committed: the C is derived from the game, so it is
 produced at build time from your own `SLUS_008.84` (and, for the movie
 player overlay, your disc image).
 
+On the ESP32-P4 the game's code is made another way: [rv/](#the-translator-rv)
+translates the executable on the player's disc straight to RISC-V machine
+code when the game starts. A program built with it has nothing of the game in
+it, so it can be shared. The C is the reference it is checked against, and
+what the desktop runs.
+
 ## The recompiler (`tools/recomp.py`)
 
 - **Functions**: the split's entry points (`config/recomp_entries.us.txt`,
@@ -71,6 +77,37 @@ player overlay, your disc image).
   `RT_MOVIES=0` (or `rt_set_movies(0)`) skips them all, as the overlay's
   absence (no `--disc`) does.
 
+## The translator (`rv/`)
+
+`rv_xlate.c` turns the executable (and `FMV.CPE`) into RV32IMC code in
+memory, in about a second on the ESP32-P4: 721 KB, where the C compiles to
+2.9 MB. It runs a little faster than the C there (a minute of the game,
+unpaced: 52.3 s, and 54.3 s with the C).
+
+- **Registers**: a guest register has the same host register everywhere, so
+  calls and returns move nothing: a guest call is one instruction. The ones
+  left over live in memory. `$ra` holds host addresses, `$sp` the host's
+  address of the guest's stack. The big renderer (`0x80052618`) has an
+  assignment of its own, with gates in and out.
+- **Memory**: a pointer is checked once (is it RAM?) and its host address
+  kept for the next accesses through it; constant addresses need no check.
+  The scratchpad's and the other segments' cases are out of the way; the
+  hardware's registers are calls into the runtime (`config/io_sites.us.txt`).
+- **Dead values**: a flow over all the code tells which registers may still be
+  read; what nothing reads is not stored.
+- **The rest** (rare instructions, code entered where nothing was expected) is
+  an interpreter's, `rv_rt.c`, which has the runtime's side too: calls
+  through pointers, the replaced functions, the start.
+- **`rv_config_us.h`**: addresses only (function starts, code reached through
+  pointers, ...), made by `tools/rv_config.py` from the recompiler's analysis.
+- **Time** passes as in the C (the same budget at the same loops), so a run is
+  the same frame by frame. `rv/bench/` runs both on QEMU (`build.sh`,
+  `cmp.sh`) and compares VRAM and the sound every few frames.
+
+A platform builds `runtime/`, `rv/*.c` and psyz's sources with `RT_RV`, and
+gives `plat_code_sync`. `rv_mem.c` (the code) goes outside the statics its save
+states hold; `rt_code_id()` tells one translation from another.
+
 ## The runtime (`runtime/`)
 
 | file | |
@@ -112,10 +149,9 @@ print the guest call chain, `RT_TRACE=1` logs CD / DMA / interrupt traffic,
 
 Boots through the memory-card notice, the loading screens and the level
 intro into the first level (Trade Federation ship), in 3D: on the desktop
-(~1100 fps, release build) and on the M5Stack Tab5 (ESP32-P4, ~12 fps of the
-game's 30, with the GPU on the second core; see tab5-emu's
-`components/tpm/README.md`). The SPU produces sound (measured, not yet
-listened to).
+(~1100 fps, release build) and on the M5Stack Tab5 (ESP32-P4, 25 to 30 fps of
+the game's 30, with the GPU on the second core; see tab5-emu's
+`components/tpm/README.md`), with sound, music, speech and the movies.
 
 The emulated timeline is deterministic (emulated time advances with the work
 done; real-time mode only throttles), so the same `--press` script gives the

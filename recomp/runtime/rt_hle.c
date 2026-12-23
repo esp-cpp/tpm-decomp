@@ -58,8 +58,7 @@ void hle_VSync(void) {
      * stops at the first interrupt, the CD's included. Not the other libcd
      * and libgpu polls of VSync(-1) for their timeouts: skipping those
      * broke the display */
-    uint32_t ra = g_cpu.r[31];
-    if ((int32_t)A0 < 0 && (ra == 0x80011128u || ra == 0x80011184u || ra == 0x8006DBE0u))
+    if ((int32_t)A0 < 0 && (RT_RA_IS(0x80011128u) || RT_RA_IS(0x80011184u) || RT_RA_IS(0x8006DBE0u)))
         hw_vsync_poll();
     o_80060D38();
 }

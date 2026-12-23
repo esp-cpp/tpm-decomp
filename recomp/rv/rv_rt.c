@@ -1,0 +1,397 @@
+/* The runtime's side of the translated code (rv.h): calls through pointers, the runtime calling the game, and the
+ * interpreter for what the code leaves out: accesses to the hardware's registers, rare instructions. */
+#include "rv.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "rt_internal.h"
+#include "rt_platform.h"
+
+RvPage g_rv_page __attribute__((aligned(4096)));
+RvSeg g_rv_seg[RV_SEGS];
+uint8_t *g_rv_lo, *g_rv_hi;
+void (*g_rv_enter)(const void* host);
+
+/* ---- instructions ---- */
+int rv_info(uint32_t w, uint32_t* reads, uint32_t* writes) {
+    const uint32_t s = 1u << W_RS(w), t = 1u << W_RT(w), d = 1u << W_RD(w);
+    uint32_t r = 0, wr = 0;
+    int k = K_OP;
+    switch (W_OP(w)) {
+    case 0:
+        switch (W_FN(w)) {
+        case 0: case 2: case 3: r = t; wr = d; break;
+        case 8: r = s; k = K_JR; break;
+        case 9: r = s; wr = d; k = K_JALR; break;
+        case 12: case 13: k = K_TRAP; r = 0xFFFFFFFFu; wr = 1u << 2; break;
+        case 16: case 18: wr = d; break;
+        case 17: case 19: r = s; break;
+        case 24: case 25: case 26: case 27: r = s | t; break;
+        case 4: case 6: case 7: case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 42: case 43:
+            r = s | t; wr = d; break;
+        default: k = K_TRAP; r = 0xFFFFFFFFu;
+        }
+        break;
+    case 1:
+        if ((W_RT(w) & ~17u) == 0) { k = K_BRANCH; r = s; if (W_RT(w) & 16) wr = 1u << 31; }
+        else { k = K_TRAP; r = 0xFFFFFFFFu; }
+        break;
+    case 2: k = K_J; break;
+    case 3: k = K_JAL; wr = 1u << 31; break;
+    case 4: case 5: k = K_BRANCH; r = s | t; break;
+    case 6: case 7: k = K_BRANCH; r = s; break;
+    case 15: wr = t; break;
+    case 8: case 9: case 10: case 11: case 12: case 13: case 14: r = s; wr = t; break;
+    case 32: case 33: case 35: case 36: case 37: r = s; wr = t; break;
+    case 34: case 38: r = s | t; wr = t; break;
+    case 40: case 41: case 42: case 43: case 46: r = s | t; break;
+    case 16:
+        if (W_RS(w) == 0) wr = t;
+        else if (W_RS(w) == 4) r = t;
+        else if (!(W_RS(w) == 16 && W_FN(w) == 16)) { k = K_TRAP; r = 0xFFFFFFFFu; }
+        break;
+    case 18:
+        if (W_RS(w) & 16) break;
+        switch (W_RS(w)) {
+        case 0: case 2: wr = t; break;
+        case 4: case 6: r = t; break;
+        default: k = K_TRAP; r = 0xFFFFFFFFu;
+        }
+        break;
+    case 50: case 58: r = s; break;
+    default: k = K_TRAP; r = 0xFFFFFFFFu;
+    }
+    *reads = r & ~1u;
+    *writes = wr & ~1u;
+    return k;
+}
+
+uint32_t rv_alu(uint32_t w, uint32_t a, uint32_t b) {
+    const uint32_t im = (uint32_t)W_IMM(w), iu = w & 0xFFFF;
+    switch (W_OP(w)) {
+    case 0:
+        switch (W_FN(w)) {
+        case 0: return b << W_SA(w);
+        case 2: return b >> W_SA(w);
+        case 3: return (uint32_t)((int32_t)b >> W_SA(w));
+        case 4: return b << (a & 31);
+        case 6: return b >> (a & 31);
+        case 7: return (uint32_t)((int32_t)b >> (a & 31));
+        case 32: case 33: return a + b;
+        case 34: case 35: return a - b;
+        case 36: return a & b;
+        case 37: return a | b;
+        case 38: return a ^ b;
+        case 39: return ~(a | b);
+        case 42: return (int32_t)a < (int32_t)b;
+        default: return a < b;
+        }
+    case 8: case 9: return a + im;
+    case 10: return (int32_t)a < (int32_t)im;
+    case 11: return a < im;
+    case 12: return a & iu;
+    case 13: return a | iu;
+    case 14: return a ^ iu;
+    default: return iu << 16;
+    }
+}
+
+int rv_in(const uint32_t (*r)[2], int n, uint32_t pc) {
+    for (int i = 0; i < n; i++)
+        if (pc >= r[i][0] && pc < r[i][1]) return 1;
+    return 0;
+}
+int rv_is_plain(uint32_t pc) { return rv_in(rv_plain_sp, RV_PLAIN_SP_N, pc); }
+static int find(const uint32_t* t, int n, uint32_t a) { /* the last one <= a */
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        const int m = (lo + hi) / 2;
+        if (t[m] <= a) lo = m + 1;
+        else hi = m;
+    }
+    return lo - 1;
+}
+int rv_function(uint32_t a) { return find(rv_funcs, RV_FUNCS_N, a); }
+int rv_same_function(uint32_t a, uint32_t b) { return rv_function(a) == rv_function(b); }
+int rv_flag_live(uint32_t pc) {
+    const int k = find(rv_flag_live_at, RV_FLAG_LIVE_AT_N, pc);
+    return k >= 0 && rv_flag_live_at[k] == pc;
+}
+
+/* ---- where the code is ---- */
+static const void* host_of(uint32_t t, int rg) { /* for code of region rg */
+    if (t - CODE_FN(g_rv_lo) < (uint32_t)(g_rv_hi - g_rv_lo)) return (const void*)(uintptr_t)t; /* a $ra of the code's */
+    t = (t & 0x1FFFFFFFu) | 0x80000000u;
+    if (rv_region(t)) {
+        if (rg) return !(t & 3) && g_rv_rg1[(t - RV_RG1_LO) >> 2] ? g_rv_lo + g_rv_rg1[(t - RV_RG1_LO) >> 2] : NULL;
+        for (int i = 0; i < g_rv_ngate; i++) if (g_rv_gate[i].addr == t) return g_rv_lo + g_rv_gate[i].at;
+        return NULL;
+    }
+    for (int i = 0; i < RV_SEGS; i++) {
+        const RvSeg* s = &g_rv_seg[i];
+        if (t - s->lo < s->hi - s->lo && !(t & 3) && s->map[(t - s->lo) >> 2]) return g_rv_lo + s->map[(t - s->lo) >> 2];
+    }
+    return NULL;
+}
+static int in_code(uint32_t t) {
+    for (int i = 0; i < RV_SEGS; i++)
+        if (t - g_rv_seg[i].lo < g_rv_seg[i].hi - g_rv_seg[i].lo) return !(t & 3);
+    return 0;
+}
+int rv_ra_is(uint32_t guest) { return g_cpu.r[31] == CODE_FN(host_of(guest, 0)); }
+
+const char* rt_name(uint32_t a) {
+    static char buf[4][16];
+    static int k;
+    k = (k + 1) & 3;
+    snprintf(buf[k], sizeof buf[k], "%08X", (unsigned)a);
+    return buf[k];
+}
+int rt_dispatch_known(uint32_t t) { return host_of(t, 0) != NULL; }
+void rt_dispatch(uint32_t t) {
+    if (t == 0xA0 || t == 0xB0 || t == 0xC0) { rt_bios(t, g_cpu.r[9]); return; }
+    const void* h = host_of(t, 0);
+    if (!h) rt_fatal("call to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
+    g_rv_enter(h);
+}
+
+const void* rv_indirect(uint32_t t, int rg) {
+    if (t == 0xA0 || t == 0xB0 || t == 0xC0) {
+        rt_bios(t, g_cpu.r[9]);
+        t = g_cpu.r[31];
+    }
+    const void* h = host_of(t, rg);
+    if (h) return h;
+    if (in_code(t)) return rv_interp(t);
+    rt_fatal("jump to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
+}
+
+/* the replaced functions, and the originals some of those call */
+#define X(a, name, wrap) void hle_##name(void);
+RV_HLE(X)
+#undef X
+#define X(a, name, wrap) {a, hle_##name, wrap, 0, 0},
+RvHle g_rv_hle[] = {RV_HLE(X)};
+#undef X
+const unsigned g_rv_nhle = sizeof g_rv_hle / sizeof g_rv_hle[0];
+static void original(uint32_t a) {
+    for (unsigned i = 0; i < g_rv_nhle; i++)
+        if (g_rv_hle[i].addr == a) { g_rv_enter(g_rv_lo + g_rv_hle[i].orig); return; }
+}
+void o_8006044C(void) { original(0x8006044Cu); }
+void o_80060D38(void) { original(0x80060D38u); }
+/* the movie player's decoder (rt_movie.c) */
+void f_80161C94(void) { rt_dispatch(0x80161C94u); }
+void f_80161CE0(void) { rt_dispatch(0x80161CE0u); }
+void f_80161D08(void) { rt_dispatch(0x80161D08u); }
+
+/* ---- the interpreter ---- */
+static uint32_t word(uint32_t pc) { return *(const uint32_t*)(g_ram + (pc & (RAM_SIZE - 1))); }
+
+/* a load's or a COP move's result, or an ALU one's (into *v: 1), or its effect (0) */
+static int exec(uint32_t pc, uint32_t w, uint32_t* v) {
+    uint32_t* const r = g_cpu.r;
+    const uint32_t a = r[W_RS(w)], b = r[W_RT(w)], ea = a + (uint32_t)W_IMM(w);
+    switch (W_OP(w)) {
+    case 0:
+        switch (W_FN(w)) {
+        case 12: rt_syscall(pc); return 0;
+        case 13: rt_break(pc, w); return 0;
+        case 16: *v = g_cpu.hi; return 1;
+        case 18: *v = g_cpu.lo; return 1;
+        case 17: g_cpu.hi = a; return 0;
+        case 19: g_cpu.lo = a; return 0;
+        case 24: { const int64_t m = (int64_t)(int32_t)a * (int32_t)b; g_cpu.lo = (uint32_t)m; g_cpu.hi = (uint32_t)(m >> 32); return 0; }
+        case 25: { const uint64_t m = (uint64_t)a * b; g_cpu.lo = (uint32_t)m; g_cpu.hi = (uint32_t)(m >> 32); return 0; }
+        case 26: DIV(a, b, &g_cpu.hi, &g_cpu.lo); return 0;
+        case 27: DIVU(a, b, &g_cpu.hi, &g_cpu.lo); return 0;
+        case 0: case 2: case 3: case 4: case 6: case 7: case 32: case 33: case 34: case 35: case 36: case 37: case 38:
+        case 39: case 42: case 43: *v = rv_alu(w, a, b); return 1;
+        }
+        break;
+    case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: *v = rv_alu(w, a, b); return 1;
+    case 32: *v = LB(ea); return 1;
+    case 33: *v = LH(ea); return 1;
+    case 34: *v = LWL(ea, b); return 1;
+    case 35: *v = LW(ea); return 1;
+    case 36: *v = LBU(ea); return 1;
+    case 37: *v = LHU(ea); return 1;
+    case 38: *v = LWR(ea, b); return 1;
+    case 40: SB(ea, b); return 0;
+    case 41: SH(ea, b); return 0;
+    case 42: SWL(ea, b); return 0;
+    case 43: SW(ea, b); return 0;
+    case 46: SWR(ea, b); return 0;
+    case 50: rt_gte_write(W_RT(w), LW(ea)); return 0;
+    case 58: SW(ea, rt_gte_read(W_RT(w))); return 0;
+    case 16:
+        if (W_RS(w) == 0) { *v = rt_mfc0(W_RD(w)); return 1; }
+        if (W_RS(w) == 4) { rt_mtc0(W_RD(w), b); return 0; }
+        if (W_RS(w) == 16 && W_FN(w) == 16) { rt_rfe(); return 0; }
+        break;
+    case 18:
+        if (W_RS(w) & 16) { rt_gte_cmd(w & 0x1FFFFFF); return 0; }
+        switch (W_RS(w)) {
+        case 0: *v = rt_gte_read(W_RD(w)); return 1;
+        case 2: *v = rt_gte_cread(W_RD(w)); return 1;
+        case 4: rt_gte_write(W_RD(w), b); return 0;
+        case 6: rt_gte_cwrite(W_RD(w), b); return 0;
+        }
+    }
+    rt_invalid(pc, w);
+    return 0;
+}
+static int dest(uint32_t w) {
+    uint32_t r, wr;
+    rv_info(w, &r, &wr);
+    return wr ? __builtin_ctz(wr) : 0;
+}
+static void step(uint32_t pc) {
+    const uint32_t w = word(pc);
+    uint32_t v;
+    if (exec(pc, w, &v) && dest(w)) g_cpu.r[dest(w)] = v;
+}
+
+uint32_t rv_io_lb(uint32_t a, uint32_t v) { return LB(a); }
+uint32_t rv_io_lh(uint32_t a, uint32_t v) { return LH(a); }
+uint32_t rv_io_lw(uint32_t a, uint32_t v) { return LW(a); }
+uint32_t rv_io_lbu(uint32_t a, uint32_t v) { return LBU(a); }
+uint32_t rv_io_lhu(uint32_t a, uint32_t v) { return LHU(a); }
+uint32_t rv_io_sb(uint32_t a, uint32_t v) { SB(a, v); return 0; }
+uint32_t rv_io_sh(uint32_t a, uint32_t v) { SH(a, v); return 0; }
+uint32_t rv_io_sw(uint32_t a, uint32_t v) { SW(a, v); return 0; }
+
+/* (the routines with $sp as a data register keep it in xsp; g_cpu's is the stack's) */
+static uint32_t sp_in(int plain) {
+    const uint32_t sp = g_cpu.r[29];
+    if (plain) g_cpu.r[29] = g_rv_page.z.xsp;
+    return sp;
+}
+static void sp_out(int plain, uint32_t sp) {
+    if (!plain) return;
+    g_rv_page.z.xsp = g_cpu.r[29];
+    g_cpu.r[29] = sp;
+}
+#ifdef RV_COUNT /* bench: how often the interpreter runs from where */
+uint32_t g_rv_count[2][1 << 19];
+#define COUNT(k, pc) (g_rv_count[k][((pc) & (RAM_SIZE - 1)) >> 2]++)
+/* the instructions in them (0 cexec, 1 interp, 2 indirect) */
+uint64_t g_rv_in[3];
+static uint32_t now_(void) { uint32_t l; __asm__ volatile("rdinstret %0" : "=r"(l)); return l; }
+#define OTHERS ((uint32_t)(g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd))
+#define TIMED(k, x) do { const uint32_t t_ = now_() - OTHERS; x; g_rv_in[k] += now_() - OTHERS - t_; } while (0)
+#else
+#define COUNT(k, pc) ((void)0)
+#define TIMED(k, x) x
+#endif
+void rv_cexec(uint32_t pc) {
+#ifdef RT_TRACE_CALLS
+    if (pc & 1) { rt_trace_call(pc - 1); return; }
+#endif
+    COUNT(0, pc);
+    const int plain = rv_is_plain(pc);
+    const uint32_t sp = sp_in(plain);
+    TIMED(0, step(pc));
+    sp_out(plain, sp);
+}
+
+static const void* interp(uint32_t pc) {
+    uint32_t* const r = g_cpu.r;
+    const int plain = rv_is_plain(pc), rg = rv_region(pc);
+    const uint32_t sp = sp_in(plain);
+    const void* h = NULL;
+    COUNT(1, pc);
+    for (int first = 1;; first = 0) {
+        if (!first && (h = host_of(pc, rg))) break;
+        const uint32_t w = word(pc);
+        uint32_t rd, wr, v = 0;
+        const int k = rv_info(w, &rd, &wr);
+        if (k == K_OP || k == K_TRAP) {
+            const uint32_t w2 = word(pc + 4);
+            uint32_t rd2, wr2;
+            const int k2 = rv_info(w2, &rd2, &wr2);
+            if (W_IS_LOAD(w) && k2 == K_OP && (wr & rd2) && !host_of(pc + 4, rg) &&
+                !((W_OP(w) == 34 || W_OP(w) == 38) && (W_OP(w2) == 34 || W_OP(w2) == 38) && W_RT(w) == W_RT(w2))) {
+                /* the load delay: the next instruction still sees the old value */
+                const int d = dest(w);
+                exec(pc, w, &v);
+                step(pc + 4);
+                if (!(wr2 >> d & 1)) r[d] = v;
+                pc += 8;
+                continue;
+            }
+            step(pc);
+            pc += 4;
+            continue;
+        }
+        /* a control transfer and its slot */
+        const uint32_t a = r[W_RS(w)], b = r[W_RT(w)];
+        uint32_t t = 0;
+        int taken = 1;
+        switch (k) {
+        case K_BRANCH:
+            t = W_BT(w, pc);
+            switch (W_OP(w)) {
+            case 1: taken = (W_RT(w) & 1) ? (int32_t)a >= 0 : (int32_t)a < 0; break;
+            case 4: taken = a == b; break;
+            case 5: taken = a != b; break;
+            case 6: taken = (int32_t)a <= 0; break;
+            default: taken = (int32_t)a > 0;
+            }
+            break;
+        case K_J: case K_JAL: t = W_JT(w, pc); break;
+        default: t = a;
+        }
+        step(pc + 4);
+        if (!taken) { pc += 8; continue; }
+        const int link = k == K_JAL || (k == K_JALR && W_RD(w) == 31) || (k == K_BRANCH && (W_RT(w) & 16) && W_OP(w) == 1);
+        if (link) r[31] = CODE_FN(host_of(pc + 8, rg));
+        if (k == K_JR || k == K_JALR) {
+            sp_out(plain, sp);
+            return rv_indirect(t, rg);
+        }
+        if (!link && t <= pc && rv_same_function(t, pc) && --g_cpu.budget < 0) rt_poll();
+        pc = t;
+    }
+    sp_out(plain, sp);
+    return h;
+}
+
+const void* rv_interp(uint32_t pc) {
+    const void* h;
+    TIMED(1, h = interp(pc));
+    return h;
+}
+
+/* ---- start ---- */
+/* FMV.CPE, by the game's own file table (tools/recomp.py's disc_file) */
+static uint8_t* overlay(uint32_t* bytes) {
+    enum { TABLE = 0x800715A0, FILE_SECTORS = 0x8007793C };
+    const uint32_t file000 = LW(FILE_SECTORS);
+    for (uint32_t a = TABLE;; a += 24) {
+        const uint32_t w = LW(a), size = LW(a + 4);
+        const char* name = (const char*)g_ram + ((a + 8) & (RAM_SIZE - 1));
+        if (name[0] <= 32 || name[0] > 126) return NULL;
+        if (strncmp(name, "FMV.CPE", 16)) continue;
+#define BCD(b) (((b) >> 4 & 15) * 10 + ((b) & 15))
+        uint32_t lba = file000 + (BCD(w) * 60 + BCD(w >> 8)) * 75 + BCD(w >> 16) - 150;
+        uint8_t* out = malloc((size + 2048 + 3) & ~3u);
+        static uint8_t sector[2352];
+        if (!out) return NULL;
+        for (uint32_t n = 0; n < size; n += 2048, lba++) {
+            if (plat_read_sector(lba, sector)) { free(out); return NULL; }
+            memcpy(out + n, sector + 24, 2048);
+        }
+        memset(out + size, 0, 4);
+        *bytes = (size + 3) & ~3u;
+        return out;
+    }
+}
+void rv_boot(void) {
+    uint32_t n = 0;
+    uint8_t* o = overlay(&n);
+    if (!o) RT_LOG("no FMV.CPE on the disc: no movies");
+    if (rv_translate(o, n)) rt_fatal("the game's code could not be translated");
+    free(o);
+}
