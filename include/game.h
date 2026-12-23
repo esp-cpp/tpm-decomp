@@ -2,6 +2,7 @@
 #define GAME_H
 
 #include "common.h"
+#include "snd.h"
 
 /* What decompiled functions share. Fields are named when it is known what they are for, unkXX by their offset if not. */
 
@@ -34,6 +35,7 @@ typedef struct {
 } Vec3;
 typedef struct {
     /* 0x00 */ s16 m[3][3];
+    /* 0x12 */ u16 turn; /* (a piece of a skeleton that falls, func_8002F654) */
     /* 0x14 */ s32 t[3];
 } Matrix; /* size = 0x20 */
 
@@ -77,11 +79,6 @@ typedef struct {
 void func_80084AF8(Billboard* b, s32 n);
 
 /* ---- the level ---- */
-typedef struct {
-    /* 0x0 */ s32 unk0[2];
-    /* 0x8 */ s32 flags;
-    /* 0xC */ s32 range;
-} SoundDef; /* size = 0x10 */
 /* a place that makes a sound now and then */
 typedef struct {
     /* 0x00 */ s16 x, y, z, pad;
@@ -127,20 +124,36 @@ typedef struct {
     /* 0x154 */ s32 time;
     /* 0x158 */ s32 triggerCount;
     /* 0x15C */ Trigger* triggers;
-    /* 0x160 */ s32 unk160;
+    /* 0x160 */ s32 soundCount;
     /* 0x164 */ SoundDef* sounds;
-    /* 0x168 */ s32 unk168[18];
+    /* 0x168 */ s32 unk168[17];
+    /* 0x1AC */ u16* soundIds;
     /* 0x1B0 */ s32 emitterCount;
     /* 0x1B4 */ Emitter* emitters;
 } Level;
 AT(Level, unk18, 0x18);
 AT(Level, spawnCount, 0x14C);
+AT(Level, soundIds, 0x1AC);
 AT(Level, emitterCount, 0x1B0);
+/* the camera, or who is played: sounds are heard from there, triggers set off */
+typedef struct {
+    /* 0x00 */ s16 unk0[6];
+    /* 0x0C */ s16 at[4];
+    /* 0x14 */ s16 x, y, z, unk1A;
+    /* 0x1C */ s16 unk1C[4];
+} Viewer;
+extern Viewer* D_8007A08C;
 extern Level* D_8009A9A0;
 extern s32 D_800B6AD4; /* its number */
 extern s32 D_800B7780; /* a frame's time, 4096: 1/30 s */
 
 /* ---- animation ---- */
+typedef struct {
+    /* 0x0 */ u8 unk0[2];
+    /* 0x2 */ u8 speed;
+    /* 0x3 */ u8 unk3[7];
+    /* 0xA */ s16 length; /* keys */
+} AnimSeq;
 /* An animation's sounds: what is to start or stop at a key it has just passed. */
 typedef struct {
     /* 0x00 */ s32 key;
@@ -154,30 +167,97 @@ typedef struct {
     /* 0x14 */ s32 count;
     /* 0x18 */ s32 unk18;
     /* 0x1C */ AnimSound* sounds;
-    /* 0x20 */ s32 anim;
+    /* 0x20 */ AnimSeq* anim;
 } AnimSounds; /* size = 0x24 */
+/* four of a skeleton's animations play at a time, mixed */
 typedef struct {
-    /* 0x00 */ s16 flags;
-    /* 0x02 */ s16 unk2;
+    /* 0x00 */ u16 flags; /* TRACK_ */
+    /* 0x02 */ u8 unk2, unk3;
     /* 0x04 */ s16 blend; /* 0..0x1000 */
     /* 0x06 */ u8 speed;
-    /* 0x07 */ u8 unk7[0x1D];
-    /* 0x24 */ s32 time; /* in keys, 20.12 */
-    /* 0x28 */ s32 unk28;
-    /* 0x2C */ s32 anim;
-    /* 0x30 */ s16 unk30;
+    /* 0x07 */ u8 marks;  /* MARK_ */
+    /* 0x08 */ s32 state[7];
+    /* 0x24 */ s32 time;  /* in keys, 20.12 */
+    /* 0x28 */ s32 last;  /* a frame ago */
+    /* 0x2C */ AnimSeq* anim;
+    /* 0x30 */ u8 from, key; /* keys: where it starts again; the one to tell when it has passed */
     /* 0x32 */ s16 blendSpeed;
 } AnimTrack; /* size = 0x34 */
+SIZE(AnimTrack, 0x34);
+#define TRACK_PLAYS 1
+#define TRACK_SHOWS 2
+#define TRACK_FADES_IN 4
+#define TRACK_FADES_OUT 8
+#define TRACK_STOPS 0x10     /* time does not go on */
+#define TRACK_ENDS 0x20      /* at the end: it goes, */
+#define TRACK_STAYS 0x40     /* stays there, */
+#define TRACK_FADES_AT_END 0x80
+#define TRACK_KEPT 0x100     /* (nobody else gets it) */
+#define TRACK_HOLDS 0x200
+#define MARK_HOLD 1          /* the same for the animation as it plays now */
+#define MARK_STOP 2
+#define MARK_FROM 4
+#define MARK_KEY 8           /* tell when `key` has passed: */
+#define MARK_ENDED 0x10
+#define MARK_PASSED 0x20
+typedef struct {
+    /* 0x00 */ s32 paused;
+    /* 0x04 */ struct Skeleton* skeleton;
+    /* 0x08 */ AnimTrack tracks[4];
+} AnimState;
+
+/* ---- what an actor looks like: a model's parts, each with a matrix ---- */
 typedef struct {
     /* 0x00 */ s32 unk0;
-    /* 0x04 */ s32 unk4;
-    /* 0x08 */ AnimTrack tracks[1];
-} AnimState;
+    /* 0x04 */ u16 unk4;
+    /* 0x06 */ u8 quads, points;
+    /* 0x08 */ s32 unk8[4];
+} ModelPart; /* size = 0x18 */
+typedef struct {
+    /* 0x00 */ s16 unk0;
+    /* 0x02 */ s8 kind;
+    /* 0x03 */ s8 unk3[4];
+    /* 0x07 */ s8 part; /* -1: nothing is drawn */
+    /* 0x08 */ s32 unk8[4];
+} ModelBone; /* size = 0x18 */
+typedef struct {
+    /* 0x00 */ s32 unk0;
+    /* 0x04 */ ModelPart* parts;
+    /* 0x08 */ s32 unk8;
+    /* 0x0C */ s32 boneCount;
+    /* 0x10 */ ModelBone* bones;
+    /* 0x14 */ s16 radius, unk16[12];
+    /* 0x2E */ u16 flags; /* 1: it explodes */
+} Model;
+AT(Model, flags, 0x2E);
+struct Body;
+typedef struct Skeleton {
+    /* 0x00 */ u32 model; /* (24 bits; the top byte: 1, it has bones) */
+    /* 0x04 */ AnimState* anim;
+    /* 0x08 */ Matrix* bones;
+    /* 0x0C */ void* unkC;
+    /* 0x10 */ s32 flags;  /* a bit for each bone that is not drawn; SKEL_ */
+    /* 0x14 */ s32 hidden; /* and these */
+    /* 0x18 */ s32 drawn;
+    /* 0x1C */ struct Body* body;
+    /* 0x20 */ s16 scale, unk22;
+} Skeleton; /* size = 0x24 */
+#define SKEL_IN_PIECES 0x80000000 /* it has come apart, */
+#define SKEL_FALLS 0x40000000     /* and the pieces still fall */
+typedef struct Body {
+    /* 0x00 */ Skeleton* skeleton;
+    /* 0x04 */ void* unk4;
+    /* 0x08 */ s32 unk8[23];
+    /* 0x64 */ struct { s32 unk0[48]; u32 color; }* actor;
+} Body;
+AT(Body, actor, 0x64);
 
 /* a heap of the game's own: 56 KB for small things */
 void* func_80011CFC(s32 size);
+void* func_80011CB4(s32 size); /* (zeros) */
 void func_80011DC4(void* p);
 
+void func_8008470C(void* to, s32 byte, s32 n); /* memset */
 s32 rand(void);
 /* a second generator, in the original a few instructions that kept its state in LO */
 extern u32 D_8005B678;

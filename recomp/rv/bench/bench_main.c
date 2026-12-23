@@ -171,7 +171,8 @@ uint16_t plat_pad_buttons(int port) {
 }
 static uint32_t words[16]; /* --word ADDR: printed with each line */
 static int nwords;
-void plat_vblank(void) {}
+static int level = -1; /* --level N: what the title's menu starts (D_800B3BDA: it puts 0 there, and gives it back in the end) */
+void plat_vblank(void) { if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
 void plat_display_ready(const RtDisplay* d) {
     static uint32_t f;
     static uint64_t last, last_other;
@@ -290,6 +291,7 @@ int main(void) {
             i += 2;
         }
 #endif
+        else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
         else if (!strcmp(a[i], "--env") && nenv < 8) envs[nenv++] = a[++i];
         else if (!strcmp(a[i], "--io") && i + 3 < n) {

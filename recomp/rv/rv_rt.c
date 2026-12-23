@@ -178,6 +178,10 @@ const void* rv_indirect(uint32_t t, int rg) {
         if (CODE_FN(g_rv_hle[i].fn) == t) return g_rv_lo + g_rv_hle[i].thunk;
     t = rv_guest(t);
     if (in_code(t)) return rv_interp(t);
+#ifdef RV_CHECK
+    extern uint32_t g_rv_checking;
+    RT_LOG("CHECK %08X: FATAL in the C's run", (unsigned)g_rv_checking);
+#endif
     rt_fatal("jump to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
 }
 
@@ -212,6 +216,7 @@ void o_80060D38(void) { original(0x80060D38u); }
  * they leave behind has to be the same (the original's stays); below $sp, and in the arguments' places over it, nobody
  * looks. RV_CHECK: so many calls of each, then every 64th */
 static uint32_t calls[1000], compared[1000], bad[1000];
+uint32_t g_rv_checking; /* the function whose C runs */
 void rv_checked(void) { /* what came of it */
     for (unsigned i = RV_HLES; i < g_rv_nhle; i++)
         RT_LOG("COMPARED %08X: %u of %u, %u differ", (unsigned)g_rv_hle[i].addr, (unsigned)compared[i], (unsigned)calls[i], (unsigned)bad[i]);
@@ -236,10 +241,12 @@ static void checked(uint32_t at) {
         ALL(1, 0);
         inside = 1;
         g_cpu.budget = 1 << 30; /* (no time passes: no interrupts) */
-        uint32_t a[8];
-        for (int k = 0; k < 8; k++) a[k] = k < 4 ? cpu.r[4 + k] : LW(cpu.r[29] + 4 * k);
-        const uint32_t v = ((uint32_t(*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))h->fn)(
-            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        g_rv_checking = at;
+        uint32_t a[12];
+        for (int k = 0; k < 12; k++) a[k] = k < 4 ? cpu.r[4 + k] : LW(cpu.r[29] + 4 * k);
+        const uint32_t v = ((uint32_t(*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))h->fn)(
+            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+        g_rv_checking = 0;
         ALL(1, 1);
         ALL(0, 0);
         g_cpu = cpu;
@@ -255,6 +262,8 @@ static void checked(uint32_t at) {
         for (uint32_t k = 0; k < W && d < 6; k++) {
             const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
             if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - 0x4000)) continue;
+            /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC..) */
+            if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24)) continue;
             d++;
             RT_LOG("CHECK %08X, call %u: at %08X %08X, the C's %08X (before %08X)", (unsigned)h->addr, (unsigned)n,
                    (unsigned)(k < RAM_SIZE / 4 ? 0x80000000u + 4 * k : 0x1F800000u + 4 * k - RAM_SIZE), (unsigned)now, (unsigned)mem[1][k], (unsigned)mem[0][k]);

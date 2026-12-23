@@ -371,6 +371,7 @@ class Fn:
                 li = ud[k][0] | (lo - ud[k][1])
                 if lo != live[k] or li != lin_[k]: live[k], lin_[k], ch = lo, li, True
         ARITY[a] = [r for r in ("a0", "a1", "a2", "a3") if r in lin_[0]]
+        if any(W[p] >> 26 == 0 and W[p] & 63 == 8 and W[p] >> 21 & 31 != 31 and not tables.get(p) for p in W): ARITY[a] = None
         self.W, self.blocks, self.succ, self.live, self.lin, self.slots, self.tables = W, blocks, succ, live, lin_, slots, tables
         # constants where a block starts
         TOP = None
@@ -444,7 +445,7 @@ class Fn:
             if x[0] == "goto": self.ref[x[1]] = self.ref.get(x[1], 0) + 1
             if x[0] == "switch":
                 for t in x[2]: self.ref[t] = self.ref.get(t, 0) + 1
-        nargs = [r for r in ("a0", "a1", "a2", "a3") if r in lin_[0]]
+        nargs = [r if r in lin_[0] else "_" for r in ("a0", "a1", "a2", "a3")[:max([int(r[1]) + 1 for r in lin_[0] if r in ("a0", "a1", "a2", "a3")] or [0])]]
         print("%s %s(%s)  /* %d instructions, frame %d */" % ({True: "s32", False: "void", None: "?"}[RESULT.get(a)], name(a), ", ".join(nargs), (e - a) // 4, self.frame))
         self.dump(self.nest(items), 1)
         print()
@@ -628,7 +629,7 @@ class Fn:
                 more = []
                 now[0] = set(need[k])
                 for q in [q for q in reg if q in need[k] and q in KEPT and (has_mem(reg[q]) or regs(reg[q]) - KEPT)]: put(q)
-                vals = [get(r) for r in ar]
+                vals = [get(r) if r in ar else ("r", "_") for r in ("a0", "a1", "a2", "a3")[:max([int(r[1]) + 1 for r in ar] or [0])]]
                 t = name(0x80000000 | (w & 0x3FFFFFF) << 2) if o == 3 else "(*%s)" % show(fnp)
                 nx = need[k] if slot is None else need[slot]
                 after = set(live_out) if slot is None or slot + 1 >= len(b) else self.need_after(b, slot + 1, W, live_out, slots)

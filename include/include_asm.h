@@ -49,4 +49,11 @@ extern unsigned char g_ram[];
 #define FN(ADDRESS) ((void*)func_##ADDRESS)
 #endif
 
+/* What the original reads through a null pointer (the start of RAM; the host has nothing at address 0) */
+#ifdef TPM_PORT
+#define OR_RAM(P) ((P) != NULL ? (void*)(P) : (void*)g_ram)
+#else
+#define OR_RAM(P) (P)
+#endif
+
 #endif /* INCLUDE_ASM_H */
