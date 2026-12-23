@@ -10,6 +10,9 @@
 #include <string.h>
 
 #include "../../runtime/recomp_rt.h"
+#ifdef RT_RV
+#include "../rv.h"
+#endif
 #include "../../runtime/rt_platform.h"
 #include "../../runtime/rt_internal.h"
 
@@ -150,6 +153,16 @@ void plat_display_ready(const RtDisplay* d) {
         fflush(stdout);
     }
     if (f >= max_frames) {
+#ifdef RV_COUNT
+        FILE* o = fopen("counts.txt", "w"); /* for counts.py */
+        for (uint32_t i = 0; i < g_rv_nstretch; i++) {
+            const RvStretch* q = &g_rv_stretch[i];
+            if (q->count) fprintf(o, "S %x %x %x %u\n", (unsigned)q->pc, (unsigned)q->start, (unsigned)q->end, (unsigned)q->count);
+        }
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < 1 << 19; i++) if (g_rv_count[k][i]) fprintf(o, "%c %x %u\n", k ? 'I' : 'X', 0x80000000u + 4 * i, (unsigned)g_rv_count[k][i]);
+        fclose(o);
+#endif
         if (vram_file) {
             FILE* o = fopen(vram_file, "wb");
             if (o) { fwrite(g_rt_vram, 2, 1024 * 512, o); fclose(o); }
@@ -160,7 +173,6 @@ void plat_display_ready(const RtDisplay* d) {
 
 #ifdef RT_RV
 void* rv_code_alloc(uint32_t bytes) { return plat_alloc(bytes); }
-#include "../rv.h"
 /* (rv.code, rv.map: the code and where each label's is, for dis.py) */
 void rv_code_sync(void* code, uint32_t bytes) {
     __asm__ volatile("fence.i");

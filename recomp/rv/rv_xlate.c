@@ -323,7 +323,7 @@ static void stubs(void) {
 uint32_t g_rv_interp_range[2];
 
 /* ---- the pass ---- */
-enum { F_LABEL = 1, F_SCRATCH = 2, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32 };
+enum { F_LABEL = 1, F_SCRATCH = 2, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32, F_FACT = 64 };
 typedef struct {
     uint32_t known, pend;      /* registers with a constant; not in its place yet */
     uint32_t val[32];
@@ -947,6 +947,52 @@ static void plain_op(uint32_t pc, int hold) {
         E(ST(off, use(rt, T1), b, op == 43 ? 2 : op - 40));
         return;
     }
+    case 34: case 38: case 42: case 46: {
+        /* LWL: the bytes from the word's start up to the address into rt's top; LWR: from the address on into its
+         * bottom; SWL, SWR the same way round. A pair for the same word at once (x+3, x: unaligned_pair) */
+        if (hold) { cexec(pc); J.full = 1; return; }
+        const int store = op >= 42;
+        if (rt && !store) guard(rt, pc + 4);
+        const int b = place(pc, rs, W_IMM(w), &off);
+        if (b < 0 || S.lock || (!store && HM[rt] <= 0)) { cexec(pc); return; }
+        const int h = store ? use(rt, T1) : HM[rt];
+        if (!store) (void)use(rt, T1);
+        /* x5: the address; its low bits: how many bytes */
+        ADDI(X5, b, off);
+        const int other = b == C0 ? C1 : C0;
+        S.ck[other == C1] = -1;
+        if (store) {
+            /* byte by byte, away from the address, to the word's end (SWR up, SWL down) */
+            const int left = op == 42;
+            if (h != T1) MV(T1, h);
+            jc* const loop = J.p;
+            if (left) { SRLI(other, T1, 24); E(ST(0, other, X5, 0)); SLLI(T1, T1, 8); }
+            else { E(ST(0, T1, X5, 0)); SRLI(T1, T1, 8); }
+            if (left) { ANDI(other, X5, 3); ADDI(X5, X5, -1); }
+            else { ADDI(X5, X5, 1); ANDI(other, X5, 3); }
+            E4(bt(BNE, other, X0, dist(loop, J.p)));
+            return;
+        }
+        /* w: the word; n: 8 * the byte in it */
+        ANDI(other, X5, -4);
+        LW_(other, 0, other);
+        SLLI(X5, X5, 3); /* (shifts take its low 5 bits) */
+        if (op == 38) { /* rt = rt with its low (32 - n) bits from w >> n */
+            E(RT(0, X5, other, 5, other));
+            ADDI(T1, X0, -1);
+            E(RT(0, X5, T1, 5, T1));
+        } else { /* rt's high (n + 8) bits from w << (24 - n) */
+            XORI(X5, X5, 24);
+            E(RT(0, X5, other, 1, other));
+            ADDI(T1, X0, -1);
+            E(RT(0, X5, T1, 1, T1));
+        }
+        XORI(T1, T1, -1);
+        E(RT(0, T1, h, 7, h));
+        E(RT(0, other, h, 6, h));
+        forget(rt);
+        return;
+    }
     case 50: {
         int o2;
         if (gte_reg(0, rt, &o2) == G_ODD) { cexec(pc); return; }
@@ -1087,13 +1133,32 @@ static int load_delay(uint32_t pc) { /* the next instruction reads what this one
     return 1;
 }
 
+#ifdef RV_COUNT /* bench: how often each stretch of code runs, and its length */
+RvStretch* g_rv_stretch;
+uint32_t g_rv_nstretch;
+static void stretch_end(void) { if (g_rv_nstretch && !g_rv_stretch[g_rv_nstretch - 1].end) g_rv_stretch[g_rv_nstretch - 1].end = (uint32_t)((uint8_t*)J.p - g_rv_lo); }
+static void stretch(uint32_t pc) {
+    RvStretch* const q = &g_rv_stretch[g_rv_nstretch++];
+    li(X5, CODE_FN(&q->count));
+    LW_(T1, 0, X5);
+    ADDI(T1, T1, 1);
+    SW_(T1, 0, X5);
+    *q = (RvStretch){.pc = pc, .start = (uint32_t)((uint8_t*)J.p - g_rv_lo)};
+}
+#else
+#define stretch_end() ((void)0)
+#endif
 static void pass(void) {
+#ifdef RV_COUNT
+    if (!g_rv_stretch) g_rv_stretch = calloc(60000, sizeof *g_rv_stretch);
+    g_rv_nstretch = 0;
+#endif
     nfix = ncold = 0;
     memset(&N, 0, sizeof N);
     for (int si = 0; si < nseg; si++) {
         RvSeg* const s = &g_rv_seg[si];
         sg = s;
-        int falls = 0;
+        int falls = 0, after = 0;
         S.lock = 0;
         reset();
         for (uint32_t pc = s->lo; pc < s->hi && !J.full;) {
@@ -1103,10 +1168,18 @@ static void pass(void) {
             cur = pc;
             plain = rv_is_plain(pc);
             hand = rv_in(rv_hand, RV_HAND_N, pc);
+            if ((fl & F_LABEL) && falls) finish(pc, 0);
+            if ((fl & F_LABEL) || after || !falls) stretch_end();
             /* the pointers' other cases: after a jump, or before their branches would be too far */
             if (ncold && ((!falls && dist(J.p, cold[0].at) > 700) || dist(J.p, cold[0].at) > 2600 || ncold > COLD_MOST - 8)) cold_flush(falls);
-            if ((fl & F_LABEL) && falls) finish(pc, 0);
             if ((fl & F_LABEL) || !falls) reset();
+            if (fl & F_FACT)
+                for (int q = 0; q < RV_FACTS_N; q++)
+                    if (rv_facts[q][0] == pc) {
+                        const int r = (int)(rv_facts[q][1] >> 16);
+                        S.known |= 1u << r;
+                        S.val[r] = 0x1F800000u + (rv_facts[q][1] & 0xFFFF);
+                    }
             prev_at = s->map[i];
             s->map[i] = (uint32_t)((uint8_t*)J.p - g_rv_lo);
             if (fl & F_HLE) { /* the runtime's instead */
@@ -1129,6 +1202,10 @@ static void pass(void) {
                 EH(pc >> 16);
             }
 #endif
+#ifdef RV_COUNT
+            if ((fl & F_LABEL) || after) stretch(pc);
+#endif
+            after = 0;
             for (int p = 0; p < RV_PLAIN_SP_N; p++)
                 if (rv_plain_sp[p][0] == pc) { SUB(T1, SPH, DR); SW_(T1, XSP_OFF, BZ); }
             if (pc - g_rv_interp_range[0] < g_rv_interp_range[1] - g_rv_interp_range[0]) {
@@ -1166,6 +1243,7 @@ static void pass(void) {
                 continue;
             }
             falls = control();
+            after = 1;
             const uint32_t next = pc + 8;
             if (next - 4 < s->hi && (s->fl[i + 1] & F_LABEL)) {
                 /* something jumps to the slot: it once more, on to the next instruction */
@@ -1209,6 +1287,7 @@ static void labels(void) {
     MARK(rv_labels, RV_LABELS_N, F_LABEL)
     MARK(rv_scratch, RV_SCRATCH_N, F_SCRATCH)
     MARK(rv_known, RV_KNOWN_N, F_KNOWN)
+    for (int q = 0; q < RV_FACTS_N; q++) MARK(rv_facts[q], 1, F_FACT)
     for (unsigned h = 0; h < g_rv_nhle; h++) MARK(&g_rv_hle[h].addr, 1, F_LABEL | F_HLE)
 }
 

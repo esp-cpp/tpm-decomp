@@ -37,6 +37,13 @@ typedef struct {
 extern RvHle g_rv_hle[];
 extern const unsigned g_rv_nhle;
 
+#ifdef RV_COUNT
+typedef struct { uint32_t pc, start, end, count; } RvStretch;
+extern RvStretch* g_rv_stretch;
+extern uint32_t g_rv_nstretch;
+extern uint32_t g_rv_count[2][1 << 19];
+#endif
+
 /* rv_rt.c, called by the code */
 void rv_cexec(uint32_t pc);              /* one instruction */
 const void* rv_interp(uint32_t pc);      /* on from pc until there is code to go on with: that */

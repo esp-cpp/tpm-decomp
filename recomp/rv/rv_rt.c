@@ -259,23 +259,29 @@ static void sp_out(int plain, uint32_t sp) {
     g_rv_page.z.xsp = g_cpu.r[29];
     g_cpu.r[29] = sp;
 }
+#ifdef RV_COUNT /* bench: how often the interpreter runs from where */
+uint32_t g_rv_count[2][1 << 19];
+#define COUNT(k, pc) (g_rv_count[k][((pc) & (RAM_SIZE - 1)) >> 2]++)
+#else
+#define COUNT(k, pc) ((void)0)
+#endif
 void rv_cexec(uint32_t pc) {
 #ifdef RT_TRACE_CALLS
     if (pc & 1) { rt_trace_call(pc - 1); return; }
 #endif
+    COUNT(0, pc);
     const int plain = rv_is_plain(pc);
     const uint32_t sp = sp_in(plain);
     step(pc);
     sp_out(plain, sp);
 }
 
-uint32_t g_rv_interp_n; /* how often (for tuning) */
 const void* rv_interp(uint32_t pc) {
     uint32_t* const r = g_cpu.r;
     const int plain = rv_is_plain(pc);
     const uint32_t sp = sp_in(plain);
     const void* h = NULL;
-    g_rv_interp_n++;
+    COUNT(1, pc);
     for (int first = 1;; first = 0) {
         if (!first && (h = host_of(pc))) break;
         const uint32_t w = word(pc);

@@ -71,9 +71,12 @@ def main():
         em.flow.run()
         live = R.flag_live_sites(insns, funcs)
         known = set()
+        facts = set()
         for f in funcs:
             em.emit_func_body(f)
             known |= set(R.KNOWN_SCRATCH)
+            for pc, regs in em.label_consts.items():
+                facts |= {(pc, r, v) for r, v in regs.items() if R.SCR_LO <= v < R.SCR_HI and 0 < r < 32}
 
     def table(name, addrs, what):
         addrs = sorted(addrs)
@@ -95,6 +98,12 @@ def main():
     table("rv_labels", {t for t in taken | ents | fstarts if t in insns}, "code reached through pointers")
     table("rv_scratch", R.SCRATCH_SITES, "accesses that mostly go to the scratchpad")
     table("rv_known", known, "accesses that always go to the scratchpad")
+    print("/* registers that always hold a scratchpad address at a label: the label, the register << 16 | the offset */")
+    print("static const uint32_t rv_facts[][2] = {")
+    fs = sorted(facts)
+    for k in range(0, len(fs), 5):
+        print("    " + " ".join("{0x%08X, 0x%06X}," % (pc, r << 16 | v - R.SCR_LO) for pc, r, v in fs[k:k + 5]))
+    print("};\n#define RV_FACTS_N %d\n" % len(fs))
     table("rv_flag_live_at", live or [], "GTE commands whose FLAG is read")
     hle = []
     for line in open(R.HLE_FILE):
