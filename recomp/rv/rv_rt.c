@@ -164,6 +164,9 @@ void rt_dispatch(uint32_t t) {
     g_rv_enter(h);
 }
 
+#define X(a, name, wrap) +1
+enum { RV_HLES = 0 RV_HLE(X) }; /* (the decompiled functions are after them in g_rv_hle) */
+#undef X
 const void* rv_indirect(uint32_t t, int rg) {
     if (t == 0xA0 || t == 0xB0 || t == 0xC0) {
         rt_bios(t, g_cpu.r[9]);
@@ -171,8 +174,14 @@ const void* rv_indirect(uint32_t t, int rg) {
     }
     const void* h = host_of(t, rg);
     if (h) return h;
+    for (unsigned i = RV_HLES; i < g_rv_nhle; i++) /* (C stored a decompiled function's own address: include_asm.h's FN) */
+        if (CODE_FN(g_rv_hle[i].fn) == t) return g_rv_lo + g_rv_hle[i].thunk;
     t = rv_guest(t);
     if (in_code(t)) return rv_interp(t);
+#ifdef RV_CHECK
+    extern uint32_t g_rv_checking;
+    RT_LOG("CHECK %08X: FATAL in the C's run", (unsigned)g_rv_checking);
+#endif
     rt_fatal("jump to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
 }
 
@@ -206,9 +215,14 @@ void o_80060D38(void) { original(0x80060D38u); }
 /* testing: each decompiled function and the translated one it replaces, one after the other from the same memory. What
  * they leave behind has to be the same (the original's stays); below $sp, and in the arguments' places over it, nobody
  * looks. RV_CHECK: so many calls of each, then every 64th */
+static uint32_t calls[1000], compared[1000], bad[1000];
+uint32_t g_rv_checking; /* the function whose C runs */
+void rv_checked(void) { /* what came of it */
+    for (unsigned i = RV_HLES; i < g_rv_nhle; i++)
+        RT_LOG("COMPARED %08X: %u of %u, %u differ", (unsigned)g_rv_hle[i].addr, (unsigned)compared[i], (unsigned)calls[i], (unsigned)bad[i]);
+}
 static void checked(uint32_t at) {
     static uint32_t* mem[2]; /* before, and the C's */
-    static uint32_t calls[1000], bad[1000];
     static int inside; /* (what it calls is not tested in there) */
     int i = 0;
     while (g_rv_hle[i].addr != at) i++;
@@ -222,17 +236,22 @@ static void checked(uint32_t at) {
 #define ALL(to, m) (COPY(to, g_ram, m, RAM_SIZE), (to) ? memcpy(mem[m] + RAM_SIZE / 4, g_scratch, SCRATCH_SIZE) : memcpy(g_scratch, mem[m] + RAM_SIZE / 4, SCRATCH_SIZE))
         const Cpu cpu = g_cpu;
         const RtGte gte = g_gte;
+        extern uint32_t g_rt_rand_seed; /* (the BIOS's rand) */
+        const uint32_t seed = g_rt_rand_seed;
         ALL(1, 0);
         inside = 1;
         g_cpu.budget = 1 << 30; /* (no time passes: no interrupts) */
-        uint32_t a[8];
-        for (int k = 0; k < 8; k++) a[k] = k < 4 ? cpu.r[4 + k] : LW(cpu.r[29] + 4 * k);
-        const uint32_t v = ((uint32_t(*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))h->fn)(
-            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        g_rv_checking = at;
+        uint32_t a[12];
+        for (int k = 0; k < 12; k++) a[k] = k < 4 ? cpu.r[4 + k] : LW(cpu.r[29] + 4 * k);
+        const uint32_t v = ((uint32_t(*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))h->fn)(
+            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+        g_rv_checking = 0;
         ALL(1, 1);
         ALL(0, 0);
         g_cpu = cpu;
         g_gte = gte;
+        g_rt_rand_seed = seed;
         g_cpu.budget = 1 << 30;
         g_rv_enter(g_rv_lo + h->orig);
         g_cpu.budget += cpu.budget - (1 << 30);
@@ -243,12 +262,14 @@ static void checked(uint32_t at) {
         for (uint32_t k = 0; k < W && d < 6; k++) {
             const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
             if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - 0x4000)) continue;
+            /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC..) */
+            if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24)) continue;
             d++;
             RT_LOG("CHECK %08X, call %u: at %08X %08X, the C's %08X (before %08X)", (unsigned)h->addr, (unsigned)n,
                    (unsigned)(k < RAM_SIZE / 4 ? 0x80000000u + 4 * k : 0x1F800000u + 4 * k - RAM_SIZE), (unsigned)now, (unsigned)mem[1][k], (unsigned)mem[0][k]);
         }
+        compared[i]++;
         bad[i] += d != 0;
-        if (n + 1 == RV_CHECK) RT_LOG("CHECK %08X: %u calls, %u differ", (unsigned)at, (unsigned)n + 1, (unsigned)bad[i]);
         return;
     }
     g_rv_enter(g_rv_lo + h->orig);
@@ -260,7 +281,33 @@ void f_80161CE0(void) { rt_dispatch(0x80161CE0u); }
 void f_80161D08(void) { rt_dispatch(0x80161D08u); }
 
 /* ---- the interpreter ---- */
-static uint32_t word(uint32_t pc) { return *(const uint32_t*)(g_ram + (pc & (RAM_SIZE - 1))); }
+/* A function's first two words are not the game's any more: AUIPC x6, JALR x6 to g_rv_call. The interpreter has them
+ * from here. (Not the hand-written code's: that keeps tables between its functions, and reads them) */
+#define RV_STAMP0 0x00000317u
+#define RV_STAMP1 0x00030367u
+static uint32_t (*stamped)[2]; /* by its number in rv_funcs; 0 0: not stamped */
+static uint32_t word(uint32_t pc) {
+    const uint32_t w = *(const uint32_t*)(g_ram + (pc & (RAM_SIZE - 1)));
+    if (((w & 0xFFF) == RV_STAMP0 || (w & 0xFFFFF) == RV_STAMP1) && stamped && pc < rv_code[1][1]) {
+        const int f = rv_function(pc);
+        if (pc - rv_funcs[f] < 8 && stamped[f][0]) return stamped[f][(pc - rv_funcs[f]) >> 2];
+    }
+    return w;
+}
+static void rv_stamp(void) {
+    if (!stamped) stamped = calloc(RV_FUNCS_N, sizeof *stamped);
+    if (!stamped) rt_fatal("no memory");
+    for (int f = 0; f < RV_FUNCS_N; f++) {
+        const uint32_t a = rv_funcs[f];
+        uint32_t* const p = (uint32_t*)(g_ram + (a & (RAM_SIZE - 1)));
+        const uint32_t d = CODE_FN(g_rv_call) - CODE_FN(p);
+        if (a >= rv_code[1][1] || rv_in(rv_hand, RV_HAND_N, a) || rv_region(a) || !host_of(a, 0) || (f + 1 < RV_FUNCS_N && rv_funcs[f + 1] - a < 8)) continue;
+        memcpy(stamped[f], p, 8);
+        p[0] = RV_STAMP0 | ((d + 0x800) & 0xFFFFF000u);
+        p[1] = RV_STAMP1 | (d & 0xFFF) << 20;
+    }
+    plat_code_sync(g_ram + (rv_code[0][0] & (RAM_SIZE - 1)), rv_code[1][1] - rv_code[0][0]);
+}
 
 #ifdef RV_STRICT
 /* testing: a pointer that is still the PlayStation's (it works here, in C, and nowhere else) */
@@ -274,6 +321,10 @@ static void strict(uint32_t pc, uint32_t w, uint32_t ea) {
     static uint32_t seen[2000];
     static int n;
     if (!(W_IS_LOAD(w) && W_OP(w) != 18 && W_OP(w) != 16) && !(W_OP(w) >= 40 && W_OP(w) <= 46) && W_OP(w) != 50 && W_OP(w) != 58) return;
+    if (rv_guest(ea) - rv_code[0][0] < rv_code[0][1] - rv_code[0][0] && !rv_in(rv_data_in_code, RV_DATA_IN_CODE_N, rv_guest(ea))) {
+        static int m;
+        static uint32_t had[64]; for (int i = 0; i < m; i++) if (had[i] == (rv_guest(ea) & ~63u)) return; if (m < 64) had[m++] = rv_guest(ea) & ~63u, RT_LOG("CODE %08X (function %08X): %08X", (unsigned)pc, (unsigned)rv_funcs[rv_function(pc)], (unsigned)rv_guest(ea));
+    }
     if (ea - RT_PTR(0) < RAM_SIZE || (ea & 0x7FFFFFFFu) - CODE_FN(g_scratch) < SCRATCH_SIZE || (ea & 0x1FFFFFFFu) - 0x1F801000u < 0x2000u) return;
     const uint32_t f = rv_funcs[rv_function(pc)], key = ea < 0x1000 ? pc : f; /* (null: each place) */
     for (int i = 0; i < n; i++) if (seen[i] == key) return;
@@ -548,7 +599,7 @@ void rv_boot(void) {
     if (!o) RT_LOG("no FMV.CPE on the disc: no movies");
     if (rv_translate(o, n)) rt_fatal("the game's code could not be translated");
     free(o);
-    /* (the code itself stays: the interpreter reads it) */
+    rv_stamp(); /* (the rest of the code stays: the interpreter reads it) */
     for (int k = 0; k < RV_DATA_IN_CODE_N; k++) if (rv_data_in_code[k][0] < 0x80160000u) rv_relocate(rv_data_in_code[k][0], rv_data_in_code[k][1]);
     rv_relocate(rv_code[0][1], rv_code[1][0]);
     rv_relocate(rv_code[1][1], 0x80086800u);

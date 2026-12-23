@@ -49,8 +49,10 @@ typedef struct {
 } RvHle;
 extern RvHle g_rv_hle[];
 extern const unsigned g_rv_nhle;
-/* C's calls of the game's functions that are still translated: rv_syms_us.S has one of their name each, which comes here
- * (x6: the offset of its code; the arguments where C puts them) */
+/* C calls the game's functions at their addresses in guest RAM, the ones its pointers have too: once everything is
+ * translated the first two words of each (never fewer) are a jump to here (rv_rt.c's rv_stamp), and rv_syms_us.S gives
+ * those addresses the functions' names (for hand-written code, a stub). The arguments where C puts them; x6: the
+ * address after the two words */
 extern void (*g_rv_call)(void);
 
 /* the code with its own places for registers: gates lead in; its labels are for itself */

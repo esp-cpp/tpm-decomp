@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The game's names for decompiled C that runs beside the translated code (recomp/rv/rv_syms_us.S): its variables are
-places in guest RAM, its functions still to be decompiled are calls into the translated code.
+places in guest RAM, and so are its functions that are still translated (rv.h: a jump to their code is there).
 
     tools/rv_syms.py <nm> <object files of src/> > recomp/rv/rv_syms_us.S
 
@@ -22,8 +22,10 @@ def main():
         for m in re.finditer(r"^(\w+)\s*=\s*0x([0-9A-Fa-f]+)", open(os.path.join(ROOT, "config", f)).read(), re.M):
             syms[m[1]] = int(m[2], 16)
     cfg = open(os.path.join(ROOT, "recomp", "rv", "rv_config_us.h")).read()
-    code = re.findall(r"\{0x(\w+), 0x(\w+)\}", re.search(r"rv_code\[\]\[2\] = (.*?);", cfg, re.S)[1])
-    code = [(int(a, 16), int(b, 16)) for a, b in code]
+    funcs = {int(a, 16) for a in re.findall(r"0x(\w+)", re.search(r"rv_funcs\[\] = \{(.*?)\}", cfg, re.S)[1])}
+    lo, hi = (int(x, 16) for x in re.search(r"rv_code\[\]\[2\] = \{\{0x(\w+), 0x(\w+)\}", cfg).groups())
+    hand = re.search(r"rv_hand\[\]\[2\] = \{(.*?)\};", cfg)[1]
+    hand = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"\{0x(\w+), 0x(\w+)\}", hand)]
     # what the wanted functions use: each is in a section of its own (-ffunction-sections), with its relocations
     want, done, uses, defined = set(native), set(), {}, set()
     for o in objs:
@@ -47,7 +49,7 @@ def main():
         for u in uses.get(sec, ()):
             if u.startswith(".L") or u in done or u in ("*ABS*",):
                 continue
-            if u.startswith(".") or (u in defined and u in native):
+            if "." in u or (u in defined and u in native): # (a section; a part of a function GCC made)
                 want.add(u)
             else:
                 need.add(u)
@@ -61,29 +63,35 @@ def main():
     .size g_ram, 0x200000
 g_ram:
     .skip 0x200000
-/* the game's variables in it */
+/* the game's variables in it, and its functions: called there too (rv.h) */
 .macro VAR name, at
     .globl \\name
     .set \\name, g_ram + \\at
-.endm""")
-    print("/* functions that are translated: by their code's place in the map (g_rv_call: rv_xlate.c) */")
-    print(".macro FUNC name, word\n    .section .text.\\name, \"ax\"\n    .globl \\name\n    .type \\name, @function\n\\name:")
-    print("    lui t1, %hi(g_rv_map + 4 * \\word)\n    lw t1, %lo(g_rv_map + 4 * \\word)(t1)")
-    print("    lui t0, %hi(g_rv_call)\n    lw t0, %lo(g_rv_call)(t0)\n    jr t0\n.endm\n")
+.endm
+/* a hand-written function */
+.macro HAND name, at
+    .section .text.\\name, "ax"
+    .globl \\name
+    .type \\name, @function
+\\name:
+    la t1, g_ram + \\at + 8
+    lui t0, %hi(g_rv_call)
+    lw t0, %lo(g_rv_call)(t0)
+    jr t0
+.endm
+""")
     for n in sorted(need):
         m = re.match(r"(?:D|func)_([0-9A-F]{8})$", n)
         a = int(m[1], 16) if m else syms.get(n)
+        if n in ("g_ram", "g_rv_page"):
+            continue
         if a is None:
             print("rv_syms.py: %s? (not of the game: left to the linker)" % n, file=sys.stderr)
             continue
-        at = 0
-        for lo, hi in code:
-            if lo <= a < hi:
-                print("FUNC %s, %d" % (n, at + (a - lo) // 4))
-                break
-            at += (hi - lo) // 4
-        else:
-            print("VAR %s, 0x%X" % (n, a & 0x1FFFFF))
+        is_hand = any(x <= a < y for x, y in hand) and (a in funcs or n.startswith("func_"))
+        if lo <= a < hi and a not in funcs and not is_hand and not n.startswith("D_"):
+            sys.exit("rv_syms.py: %s is no function's start" % n)
+        print("%s %s, 0x%X" % ("HAND" if is_hand else "VAR", n, a & 0x1FFFFF))
 
 
 main()

@@ -163,7 +163,7 @@ static void jal_to(int d, const void* t) { E4(jt(d, dist(t, J.p))); J.t1 = -1; }
 
 /* ---- the shared stubs ---- */
 static struct {
-    jc *save[NRG], *load[NRG], *cexec[NRG], *poll[NRG], *ind[NRG], *interp[NRG], *hle, *native[2], *gte[2][40], *io[8], *bad;
+    jc *save[NRG], *load[NRG], *cexec[NRG], *poll[NRG], *ind[NRG], *interp[NRG], *hle, *native[3], *gte[2][40], *io[8], *bad;
     void* exit;
 } U;
 static const struct { uint32_t w; void (*fn)(void), (*nf)(void); } gte_words[] = {
@@ -271,11 +271,14 @@ static void stubs(void) {
     ADDI(HSP, HSP, 16);
     JALR(X0, XRA, 0);
     /* a decompiled function (x6): its arguments to where C has them, [1]: more than four. (Results are in the same
-     * registers, and what a function has to keep C keeps too.) What C may need: the budget, the guest's stack */
-    for (int more = 0; more < 2; more++) {
+     * registers, and what a function has to keep C keeps too.) [2]: more than eight, up to twelve. What C may need: the
+     * budget, the guest's stack */
+    for (int more = 0; more < 3; more++) {
         U.native[more] = J.p;
-        ADDI(HSP, HSP, -16);
-        SW_(XRA, 12, HSP);
+        const int fr = more == 2 ? 32 : 16;
+        ADDI(HSP, HSP, -fr);
+        SW_(XRA, fr - 4, HSP);
+        if (more == 2) for (int k = 0; k < 4; k++) { LW_(X5, 32 + 4 * k, SPH); SW_(X5, 4 * k, HSP); }
         SW_(SPH, R_OFF(29), BZ);
         SW_(BUD, BUD_OFF, BZ);
         MV(10, 12);
@@ -285,22 +288,36 @@ static void stubs(void) {
         if (more) for (int k = 0; k < 4; k++) LW_(14 + k, 16 + 4 * k, SPH);
         JALR(XRA, T1, 0);
         LW_(BUD, BUD_OFF, BZ);
-        LW_(XRA, 12, HSP);
-        ADDI(HSP, HSP, 16);
+        LW_(XRA, fr - 4, HSP);
+        ADDI(HSP, HSP, fr);
         JALR(X0, XRA, 0);
     }
-    /* and the way back: C calls translated code (x6: its offset) */
+    /* and the way back: C calls translated code, by its address in guest RAM (rv_stamp's words are there; x6: after
+     * them). Its code: the map's word for it, a map for each of the two segments one after the other */
     {
         static const uint8_t kept[] = {XRA, SPH, BZ, BUD, RLOW};
         g_rv_call = (void (*)(void))(void*)J.p;
         ADDI(HSP, HSP, -32);
         for (int k = 0; k < 5; k++) SW_(kept[k], 28 - 4 * k, HSP);
+        const RvSeg *const a = &g_rv_seg[0], *const b = &g_rv_seg[1];
+        li(X5, RT_PTR(a->lo) + 8);
+        SUB(T1, T1, X5);
+        li(X5, a->hi - a->lo);
+        jc* const first = J.p;
+        E4(0);
+        li(X5, (CODE_FN(b->map) - CODE_FN(a->map)) - (b->lo - a->lo));
+        ADD(T1, T1, X5);
+        put(first, bt(BLTU, T1, X5, dist(J.p, first)));
+        li(X5, CODE_FN(a->map));
+        ADD(T1, T1, X5);
+        LW_(T1, 0, T1);
         li(BZ, CODE_FN(&g_rv_page.z));
         li(RLOW, LOW);
         LW_(SPH, R_OFF(29), BZ);
         LW_(BUD, BUD_OFF, BZ);
-        ADDI(SPH, SPH, -32); /* (the callee's: the arguments' places) */
+        ADDI(SPH, SPH, -48); /* (the callee's: the arguments' places, twelve) */
         for (int k = 0; k < 4; k++) SW_(14 + k, 16 + 4 * k, SPH);
+        for (int k = 0; k < 4; k++) { LW_(X5, 32 + 4 * k, HSP); SW_(X5, 32 + 4 * k, SPH); }
         MV(17, 13);
         MV(16, 12);
         MV(13, 11);
@@ -309,7 +326,7 @@ static void stubs(void) {
         ADD(T1, T1, X5);
         JALR(XRA, T1, 0);
         SW_(BUD, BUD_OFF, BZ);
-        ADDI(SPH, SPH, 32);
+        ADDI(SPH, SPH, 48);
         SW_(SPH, R_OFF(29), BZ);
         for (int k = 0; k < 5; k++) LW_(kept[k], 28 - 4 * k, HSP);
         ADDI(HSP, HSP, 32);
@@ -1450,7 +1467,7 @@ static void pass(void) {
                     if (g_rv_hle[h].args >= 0) { li(T1, CODE_FN(g_rv_hle[h].check)); jal_to(X0, U.hle); }
 #endif
                     li(T1, CODE_FN(g_rv_hle[h].fn));
-                    jal_to(X0, g_rv_hle[h].args < 0 ? U.hle : U.native[g_rv_hle[h].args > 4]);
+                    jal_to(X0, g_rv_hle[h].args < 0 ? U.hle : U.native[(g_rv_hle[h].args > 4) + (g_rv_hle[h].args > 8)]);
                     g_rv_hle[h].orig = (uint32_t)((uint8_t*)J.p - g_rv_lo);
                     s->map[i] = g_rv_hle[h].orig; /* (its own loops'; rv_translate has the thunk there in the end) */
                     if (!g_rv_hle[h].wrap && !rv_same_function(pc, pc - 4)) /* (not one inside a block of others) */
