@@ -80,19 +80,26 @@ what the desktop runs.
 ## The translator (`rv/`)
 
 `rv_xlate.c` turns the executable (and `FMV.CPE`) into RV32IMC code in
-memory, in about a second on the ESP32-P4: 721 KB, where the C compiles to
-2.9 MB. It runs a little faster than the C there (a minute of the game,
-unpaced: 52.3 s, and 54.3 s with the C).
+memory, in about a second on the ESP32-P4: 583 KB, where the C compiles to
+2.9 MB. It runs faster than the C there (a minute of the game, unpaced: 48.5 s,
+and 54.3 s with the C).
 
 - **Registers**: a guest register has the same host register everywhere, so
   calls and returns move nothing: a guest call is one instruction. The ones
-  left over live in memory. `$ra` holds host addresses, `$sp` the host's
-  address of the guest's stack. The big renderer (`0x80052618`) has an
-  assignment of its own, with gates in and out.
-- **Memory**: a pointer is checked once (is it RAM?) and its host address
-  kept for the next accesses through it; constant addresses need no check.
-  The scratchpad's and the other segments' cases are out of the way; the
-  hardware's registers are calls into the runtime (`config/io_sites.us.txt`).
+  left over live in memory. `$ra` holds host addresses. The big renderer
+  (`0x80052618`) has an assignment of its own, with gates in and out.
+- **Memory**: the game's pointers are the host's. Guest RAM is at a multiple
+  of 2 MB of the host's addresses, the constants of the code become them as
+  it is translated, and the words of the data when it is loaded. An access
+  uses its register as it is, after one branch for a pointer that may be
+  something else (null, a hardware register): the interpreter goes on from
+  there. The hardware's registers are calls into the runtime
+  (`config/io_sites.us.txt`).
+- **24-bit addresses**: the game counts on RAM's addresses fitting 24 bits (it
+  keeps types and packet lengths over them) and on KSEG0's top bit (it tells
+  addresses from colours by it, and marks near and far with it). The
+  instructions where that shows are listed in `config/ptr_sites.us.txt`, each
+  with what it does instead.
 - **Dead values**: a flow over all the code tells which registers may still be
   read; what nothing reads is not stored.
 - **The rest** (rare instructions, code entered where nothing was expected) is
@@ -102,11 +109,38 @@ unpaced: 52.3 s, and 54.3 s with the C).
   pointers, ...), made by `tools/rv_config.py` from the recompiler's analysis.
 - **Time** passes as in the C (the same budget at the same loops), so a run is
   the same frame by frame. `rv/bench/` runs both on QEMU (`build.sh`,
-  `cmp.sh`) and compares VRAM and the sound every few frames.
+  `cmp.sh`) at the board's addresses, with nothing at the PlayStation's, and
+  compares VRAM and the sound every few frames; `ramdiff.py` compares memory,
+  pointer for pointer. `RV_STRICT` reports pointers that are still the
+  PlayStation's, and with `--interp 80010000 80180000` every instruction that
+  looks at a pointer's top byte.
 
-A platform builds `runtime/`, `rv/*.c` and psyz's sources with `RT_RV`, and
-gives `plat_code_sync`. `rv_mem.c` (the code) goes outside the statics its save
-states hold; `rt_code_id()` tells one translation from another.
+A platform builds `runtime/`, `rv/*.c`, `rv/*.S`, the game's `src/*.c` (below)
+and psyz's sources with `RT_RV`, and gives `plat_code_sync`. `rv_mem.c` (the
+code) and guest RAM (`g_ram`, in `rv_syms_us.S`) go outside the statics its
+save states hold; RAM is a part of its own in them, and `rt_code_id()` tells
+one translation from another. `g_ram` has to be in the first 4 MB of a 16 MB
+stretch, the statics in the first 8 (it is checked at the start).
+
+## Decompiled functions in the translated game
+
+`native.us.txt` lists functions of `src/` that run in place of the translated
+ones. They are compiled as they are, with `TPM_PORT` and `NON_MATCHING`
+(`INCLUDE_ASM` is nothing there): the game's structures are where the C looks
+for them, since its pointers are the host's.
+
+- `tools/rv_syms.py` makes `rv/rv_syms_us.S`: the game's variables as places in
+  guest RAM, and the functions C calls that are still translated.
+- A call from translated code to C, or back, is a few moves (the arguments;
+  results and the registers a function keeps are the same ones), so C can
+  replace a function in the middle of anything.
+- Not yet: calls through function pointers in C (the game's are addresses of
+  MIPS code).
+
+To add one: write it in `src/`, add its line, run `tools/rv_config.py` and
+`tools/rv_syms.py`, and build the bench with `-DRV_CHECK=1000`: each call then
+runs the C and the original from the same memory, and what they leave and
+return is compared.
 
 ## The runtime (`runtime/`)
 

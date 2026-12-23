@@ -47,11 +47,10 @@ def main():
         if line:
             R.SCRATCH_SITES.add(int(line, 16))
     hard = set()
-    more = set()
     for line in open(os.path.join(R.ROOT, "config", "io_sites.us.txt")):
         w = line.split("#")[0].split()
         if w:
-            (hard if w[1] == "hardware" else more).add(int(w[0], 16))
+            hard.add(int(w[0], 16))
     overlay = []
     for name, base, entries in R.OVERLAYS:
         prog.add_overlay(base, R.disc_file(prog, disc, name))

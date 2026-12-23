@@ -84,9 +84,14 @@ Next for the recompiled game:
 - [x] the Tab5: 25 to 30 fps in the levels
 - [x] a program with nothing of the game in it: `recomp/rv` translates the
       executable on the player's disc when it starts (2026-12-22)
-- [ ] decompiled C in place of translated functions (`hle.us.txt`'s way: the
-      translator calls a native function at an address), each checked against
-      the translated one by `recomp/rv/bench`
+- [x] the game's pointers are the host's, so C and translated code share its
+      memory as it is (2026-12-23)
+- [x] decompiled C in place of translated functions (`recomp/native.us.txt`),
+      each checked against the one it replaces, call by call
+      (`recomp/rv/bench`, `RV_CHECK`): 19 so far
+- [ ] function pointers for C (the state machines call through them)
+- [ ] the rest, by what they are for: sound, animation, text and menus, the
+      actors, the levels; the GTE's and the renderer's hand-written code last
 - [x] MDEC (movies) and XA-ADPCM (the movies' audio; in-game speech and
       music come through ordinary reads): the movies play natively
       (`recomp/runtime/rt_movie.c`)
