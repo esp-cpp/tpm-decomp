@@ -86,7 +86,7 @@ g_ram:
     for n in sorted(need):
         m = re.match(r"(?:D|func)_([0-9A-F]{8})$", n)
         a = int(m[1], 16) if m else syms.get(n)
-        if n in ("g_ram", "g_rv_page") or n in HOST:
+        if n in ("g_ram", "g_rv_page", "rv_waits", "leftOver") or n in HOST:
             continue
         if a is None:
             print("rv_syms.py: %s? (not of the game: left to the linker)" % n, file=sys.stderr)

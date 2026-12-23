@@ -239,8 +239,8 @@ extern void rv_trial_end(int why);
 #endif
 void rt_syscall(uint32_t pc) {
 #ifdef RV_CHECK
-    extern int rv_asks(uint32_t what, const char* name);
-    if (rv_asks(0x10000 | g_cpu.r[4], "")) return;
+    extern int rv_asks(uint32_t what);
+    if (rv_asks(0x10000 | g_cpu.r[4])) return;
 #endif
     switch (g_cpu.r[4]) {
     case 1: /* EnterCriticalSection */

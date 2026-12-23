@@ -11,18 +11,38 @@ typedef struct {
     /* 0x00 */ u32 voice; /* a bit for each */
     /* 0x04 */ u32 mask;  /* which of these are set */
     /* 0x08 */ SpuVolume volume;
-    /* 0x0C */ s32 unkC[13];
-} SpuVoiceAttr;
+    /* 0x0C */ SpuVolume volmode, volumex;
+    /* 0x14 */ u16 pitch, note, sampleNote; /* (pitch 0x1000: 44100 Hz) */
+    /* 0x1A */ s16 envx;
+    /* 0x1C */ u32 addr, loopAddr;          /* in the SPU's memory */
+    /* 0x24 */ s32 attackMode, sustainMode, releaseMode;
+    /* 0x30 */ u16 attack, decay, sustain, release, sustainLevel;
+    /* 0x3A */ u16 adsr1, adsr2; /* (all of that as the registers have it) */
+} SpuVoiceAttr; /* size = 0x40 */
 #define SPU_VOICE_VOLL 1
 #define SPU_VOICE_VOLR 2
-#define SPU_VOICE_ALL 0xF
+#define SPU_VOICE_PITCH 0x10
+#define SPU_VOICE_ADDR 0x80
+#define SPU_VOICE_LOOP_ADDR 0x10000
+#define SPU_VOICE_ADSR1 0x20000
+#define SPU_VOICE_ADSR2 0x40000
+#define SPU_VOICE_ALL 0xF /* the volumes and their modes */
 void SpuSetVoiceAttr(SpuVoiceAttr* attr);
+typedef struct {
+    /* 0x0 */ SpuVolume volume;
+    /* 0x4 */ s32 reverb, mix;
+} SpuExtAttr; /* size = 0xC */
 typedef struct {
     /* 0x00 */ u32 mask;
     /* 0x04 */ SpuVolume volume;
-    /* 0x08 */ s32 unk8[8];
+    /* 0x08 */ SpuVolume volmode, volumex;
+    /* 0x10 */ SpuExtAttr cd, ext;
 } SpuCommonAttr; /* size = 0x28 */
+void SpuSetCommonAttr(SpuCommonAttr* attr);
 void SpuSetKey(s32 on, u32 voices);
+void SpuSetTransferMode(s32 mode); /* 0: DMA, 1: word by word */
+void SpuSetTransferStartAddr(u32 at);
+u32 SpuRead(void* from, u32 bytes); /* (the symbols have it so; it is SpuWrite: DMA to the SPU) */
 
 /* ---- the game's ---- */
 /* The 24 SPU voices as the game sees them (g_SndChannels). A sound may follow something that moves: its position is

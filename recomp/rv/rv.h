@@ -50,8 +50,18 @@ typedef struct {
 extern RvHle g_rv_hle[];
 #ifdef RV_CHECK
 void rv_checked(uint32_t a), rv_trial_end(int why), rv_null(uint32_t pc, uint32_t ea);
-int rv_asks(uint32_t what, const char* name); /* the runtime is called: noted; 1: in a trial, it has its answer */
+int rv_asks(uint32_t what); /* the runtime or PSY-Q is called: noted; 1: in a trial, it has its answer */
 extern volatile int g_rv_trial;
+/* PSY-Q's functions that talk to the hardware, and their arguments (s: a rectangle, or a string). In a trial
+ * nothing happens in them (check.c's rv_trial_lib) */
+int rv_trial_lib(uint32_t a);
+#define RV_LIB(X) \
+    X(80060ABC, "") X(80060AFC, "v") X(80060BC8, "vvv") X(80060C9C, "vv") X(80060CD4, "vvv") /* PadStartCom, PadGetState, PadInfoAct, PadSetActAlign, PadSetAct */ \
+    X(80060FE8, "v") X(800615D0, "vvv") X(8006166C, "v") /* VSyncCallback, SetRCnt, StartRCnt */ \
+    X(8006189C, "v") X(80061934, "v") X(80061AB8, "svvv") X(80061B48, "sv") /* SetDispMask, DrawSync, ClearImage, LoadImage */ \
+    X(80061C60, "vv") X(80061D68, "v") X(80061DD8, "v") X(80061E98, "v") /* ClearOTagR, DrawOTag, PutDrawEnv, PutDispEnv */ \
+    X(80061BA8, "svv") X(80064060, "vvvv") X(80064410, "") /* MoveImage, DsRead, DsReadSync */ \
+    X(80065128, "v") X(80065158, "v") X(80065698, "vv") X(800669E4, "v") /* SpuSetTransferMode, SpuSetTransferStartAddr, SpuWrite, SpuIsTransferCompleted */
 #endif
 extern const unsigned g_rv_nhle;
 /* C calls the game's functions at their addresses in guest RAM, the ones its pointers have too: once everything is
@@ -59,6 +69,7 @@ extern const unsigned g_rv_nhle;
  * those addresses the functions' names (for hand-written code, a stub). The arguments where C puts them; x6: the
  * address after the two words */
 extern void (*g_rv_call)(void);
+void rv_waits(void); /* (WAITS in include/include_asm.h) */
 
 /* the code with its own places for registers: gates lead in; its labels are for itself */
 #define RV_RG1_LO 0x80052618u
@@ -104,6 +115,16 @@ uint32_t rv_io_lb(uint32_t a, uint32_t v), rv_io_lh(uint32_t a, uint32_t v), rv_
 const void* rv_interp(uint32_t pc);      /* on from pc until there is code to go on with: that */
 const void* rv_indirect(uint32_t t, int region); /* a jump to t from code of that region: where to go on */
 uint32_t rv_alu(uint32_t w, uint32_t rs, uint32_t rt); /* an ALU instruction's result */
+/* PSY-Q's functions that talk to the hardware, and their arguments (s: a rectangle, or a string). In a trial
+ * nothing happens in them (check.c's rv_asks) */
+#define RV_LIB(X) \
+    X(80060ABC, "") X(80060AFC, "v") X(80060BC8, "vvv") X(80060C9C, "vv") X(80060CD4, "vvv") /* PadStartCom, PadGetState, PadInfoAct, PadSetActAlign, PadSetAct */ \
+    X(80060FE8, "v") X(800615D0, "vvv") X(8006166C, "v") /* VSyncCallback, SetRCnt, StartRCnt */ \
+    X(8006189C, "v") X(80061934, "v") X(80061AB8, "svvv") X(80061B48, "sv") /* SetDispMask, DrawSync, ClearImage, LoadImage */ \
+    X(80061C60, "vv") X(80061D68, "v") X(80061DD8, "v") X(80061E98, "v") /* ClearOTagR, DrawOTag, PutDrawEnv, PutDispEnv */ \
+    X(80061BA8, "svv") X(80064060, "vvvv") X(80064410, "") /* MoveImage, DsRead, DsReadSync */ \
+    X(80065128, "v") X(80065158, "v") X(80065698, "vv") X(800669E4, "v") /* SpuSetTransferMode, SpuSetTransferStartAddr, SpuWrite, SpuIsTransferCompleted */
+
 int rv_function(uint32_t a); /* its number (in rv_funcs) */
 int rv_same_function(uint32_t a, uint32_t b);
 int rv_in(const uint32_t (*r)[2], int n, uint32_t pc);

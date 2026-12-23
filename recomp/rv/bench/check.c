@@ -21,6 +21,7 @@
 enum { MOST = 1200, W = (RAM_SIZE + SCRATCH_SIZE) / 4 };
 uint32_t rv_word(uint32_t pc);
 extern uint32_t g_rt_rand_page[1024];
+extern uint8_t g_rv_kept[]; /* (link.ld: src's KEPT variables) */
 #define g_rt_rand_seed g_rt_rand_page[0]
 #define g_io_writes (g_rt_rand_page + 1) /* (bench_main.c) */
 int g_rv_trials;           /* of each call that gets some */
@@ -53,44 +54,49 @@ void rv_trial_trap(uint32_t cause, uint32_t why, uint32_t v) { /* (crt0.S: whate
     __asm__ volatile("csrr %0, mscratch; csrr %1, mtval" : "=r"(trap_pc), "=r"(trap_at));
     longjmp(out, 1 + (cause == 8 ? (int)why : cause >> 31 ? R_ENDLESS : R_TRAP));
 }
-/* the runtime's functions (MemCard*, VSync, the BIOS's, critical sections): which and with what, compared like writes to
- * the hardware. In a trial they do nothing and answer some number */
-static const struct { const char* name; uint8_t args; } asks[] = {
-    {"MemCardInit", 1}, {"MemCardExist", 1}, {"MemCardAccept", 1}, {"MemCardOpen", 3}, {"MemCardReadData", 3}, {"MemCardWriteData", 3},
-    {"MemCardReadFile", 5}, {"MemCardWriteFile", 5}, {"MemCardGetDirentry", 6}, {"MemCardCallback", 1}, {"MemCardSync", 3},
-    {"MemCardCreateFile", 3}, {"MemCardDeleteFile", 2}, {"MemCardFormat", 1}, {"MemCardUnformat", 1}, {"VSync", 1},
-    {"PadInitDirect", 2}, {"PlayMovie", 2},
+/* The runtime's functions (MemCard*, VSync, the BIOS's, critical sections) and PSY-Q's that talk to the hardware (rv.h's
+ * RV_LIB): which and with what, compared like writes to the hardware. In a trial they do nothing and answer some number,
+ * the same for both. (v: a number or an address, s: 8 bytes there: a rectangle, a string) */
+static const struct { uint32_t a; const char* args; } asks[] = {
+#define X(a, args) {0x##a, args},
+    RV_LIB(X)
+    X(8006044C, "vv") X(80060D38, "v") X(80067FB4, "v") X(80068090, "v") X(800682CC, "v") X(80068568, "vsv") X(80068734, "vvv") X(80068928, "vvv")
+    X(80068B1C, "vsvvv") X(80068D3C, "vsvvv") X(80068F5C, "vsvvvv") X(800691BC, "v") X(800691D0, "vvv") X(800692EC, "vsv") X(800694F4, "vs")
+    X(800696B0, "v") X(8006973C, "v") X(80160C7C, "vv")
+#undef X
 };
 static void noted(uint32_t v) { g_rt_rand_page[2] = (g_rt_rand_page[2] ^ v) * 16777619u; }
-int rv_asks(uint32_t what, const char* name) {
+int rv_asks(uint32_t what) {
+    static const int32_t some[] = {0, 0, 0, 1, 2, 6, -1};
     uint32_t* const p = g_rt_rand_page;
     const uint32_t sp = g_cpu.r[29];
-    int args = 0;
-    for (unsigned k = 0; k < sizeof asks / sizeof *asks; k++) if (!strcmp(asks[k].name, name)) args = asks[k].args;
+    const char* args = "";
+    for (unsigned k = 0; k < sizeof asks / sizeof *asks; k++) if (asks[k].a == what) args = asks[k].args;
     p[1]++;
     noted(what);
-    for (int k = 0; k < args; k++) {
+    for (int k = 0; args[k]; k++) {
         const uint32_t v = k < 4 ? g_cpu.r[4 + k] : LW(sp + 4 * k);
         const int local = v - (sp - STACK) < STACK + 0x1000 || (v >> 27 == 9 && v - RT_PTR(0) >= RAM_SIZE);
         noted(local ? 1 : v); /* (a variable on the stack: the C's is elsewhere) */
+        if (args[k] == 's' && v >> 27 == 9) for (uint32_t b = 0; b < 8; b++) noted(LBU(v + b));
     }
     if (!g_rv_trial) return 0;
-    const uint32_t h = ((what ^ p[3]) + ++p[5] * 2246822519u) * 2654435761u >> 12;
-    g_cpu.r[2] = !strcmp(name, "VSync") ? p[5] * (1 + (p[3] & 3)) : h % (what >> 16 == 1 ? 2 : 9);
+    const uint32_t n = ((what ^ p[3]) + ++p[5] * 2246822519u) * 2654435761u >> 8;
+    g_cpu.r[2] = what == 0x80060D38u ? p[5] * (1 + (p[3] & 3)) : what >> 16 == 1 ? n & 1 : n % 10 < 7 ? (uint32_t)some[n % 10] : n / 10 % (n % 10 == 7 ? 128 : 0x10000);
     return 1;
 }
 void rv_null(uint32_t pc, uint32_t ea) { if (ea < 0x10000) g_rt_rand_page[4] = pc; }
 #define NAPOT(p, bytes) ((uint32_t)(uintptr_t)(p) >> 2 | (((bytes) >> 3) - 1))
 static void fences(void) {
     __asm__ volatile("csrw pmpaddr2, %0; csrw pmpaddr3, %1; csrw pmpaddr4, %2" : : "r"(NAPOT(g_ram, RAM_SIZE)), "r"(NAPOT(&g_rv_page, 4096)), "r"(NAPOT(stack, sizeof stack)));
-    __asm__ volatile("csrw pmpaddr5, %0; csrw pmpaddr6, %1; csrw pmpaddr7, %2; csrw pmpaddr8, %3" : :
+    __asm__ volatile("csrw pmpaddr5, %0; csrw pmpaddr6, %1; csrw pmpaddr7, %2; csrw pmpaddr8, %3; csrw pmpaddr9, %4" : :
 #ifdef RV_COUNT
                      "r"(NAPOT(g_rv_stretch, 0x200000)),
 #else
                      "r"(NAPOT(stack, sizeof stack)),
 #endif
-                     "r"(NAPOT(g_rt_rand_page, 4096)), "r"(NAPOT(g_scratch, SCRATCH_SIZE)), "r"(NAPOT(0x4A000000u, 0x2000000)));
-    __asm__ volatile("csrs pmpcfg0, %0; csrw pmpcfg1, %1; csrw pmpcfg2, %2; csrw mcounteren, 7" : : "r"(0x1B1F0000u), "r"(0x1B1B1B1Bu), "r"(0x1Du)); /* (the rest to read and run) */
+                     "r"(NAPOT(g_rt_rand_page, 4096)), "r"(NAPOT(g_scratch, SCRATCH_SIZE)), "r"(NAPOT(g_rv_kept, 256)), "r"(NAPOT(0x4A000000u, 0x2000000)));
+    __asm__ volatile("csrs pmpcfg0, %0; csrw pmpcfg1, %1; csrw pmpcfg2, %2; csrw mcounteren, 7" : : "r"(0x1B1F0000u), "r"(0x1B1B1B1Bu), "r"(0x1D1Bu)); /* (the rest to read and run) */
 }
 #define MTIMECMP ((volatile uint32_t*)0x02004000)
 #define MTIME ((volatile uint32_t*)0x0200BFF8)
@@ -104,6 +110,12 @@ static void timer(uint32_t ticks) { /* (100 instructions each) */
 #define LOG(...) do { if (!quiet) RT_LOG(__VA_ARGS__); } while (0)
 typedef uint32_t (*Fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 static uint32_t run_c(const RvHle* h) {
+#ifdef RV_SELF /* (how much two runs of the original differ: what is no mistake) */
+    g_rv_enter(g_rv_lo + h->orig);
+    return g_cpu.r[2];
+#endif
+    extern int32_t leftOver;
+    leftOver = (int32_t)g_cpu.r[10]; /* (include/text.h: what the original finds in t2) */
     uint32_t a[12];
     for (int k = 0; k < 12; k++) a[k] = k >= h->args ? 0xBAD00000u + (uint32_t)k : k < 4 ? g_cpu.r[4 + k] : LW(g_cpu.r[29] + 4 * k); /* (as many as native.us.txt says) */
     return ((Fn)h->fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
@@ -212,7 +224,7 @@ static void take(int m) { copy(mem[m], g_ram, RAM_SIZE); memcpy(mem[m] + RAM_SIZ
 static void give(int m) { copy(g_ram, mem[m], RAM_SIZE); memcpy(g_scratch, mem[m] + RAM_SIZE / 4, SCRATCH_SIZE); }
 typedef struct { Cpu cpu; RtGte gte; uint32_t seed; } Rest;
 static Rest rest(void) { return (Rest){g_cpu, g_gte, g_rt_rand_seed}; }
-static void rest_back(const Rest* r) { g_cpu = r->cpu; g_gte = r->gte; g_rt_rand_seed = r->seed; g_io_writes[0] = g_io_writes[1] = g_rt_rand_page[5] = 0; g_cpu.budget = 1 << 30; } /* (no time passes: no interrupts) */
+static void rest_back(const Rest* r) { g_cpu = r->cpu; g_gte = r->gte; g_rt_rand_seed = r->seed; g_io_writes[0] = g_io_writes[1] = g_rt_rand_page[5] = 0; memset(g_rt_rand_page + 8, 0, 1056); g_cpu.budget = 1 << 30; } /* (no time passes: no interrupts) */
 /* memory now (the original's) against mem[1] (the C's); from: mem[] of before; what: "call 5" */
 static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, uint32_t cv, const uint32_t* c, int from) {
     int d = h->result && v != cv;
@@ -228,6 +240,7 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
         if (k == W) break;
         const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
         if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - STACK)) continue;
+        if (mem[1][k] - CODE_FN(g_rv_kept) < 256) continue; /* (the address of a KEPT variable; the original's is on the stack) */
         /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC..: only said) */
         if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24)) { registers[h - g_rv_hle]++; continue; }
         d++;
@@ -494,9 +507,18 @@ static void disturb(const Trace* t) {
         if (!touched) *(uint32_t*)a = rnd(3) ? rnd(0) : rnd(0x10000);
     }
 }
+/* --set 80086354.w=80086414: what a variable is in the trials (an address of RAM becomes the host's) */
+static struct { uint32_t a, v; char size; } sets[32];
+static int nsets, plain; /* (the call as it is: without them) */
+void rv_check_set(const char* s) {
+    unsigned a, v;
+    char size;
+    if (nsets < 32 && sscanf(s, "%x.%c=%x", &a, &size, &v) == 3) { sets[nsets].a = a; sets[nsets].size = size; sets[nsets++].v = rv_host(v); }
+}
 static void start(const Input* e, const Rest* r) {
     give(0);
     rest_back(r);
+    for (int k = 0; k < nsets && !plain; k++) put(rv_host(sets[k].a), sets[k].v, sets[k].size == 'w' ? 4 : sets[k].size == 'h' ? 2 : 1);
     for (int k = 0; k < 4; k++) g_cpu.r[4 + k] = e->r[k];
     for (int k = 0; k < e->n; k++) put(e->m[k].a, e->m[k].v, e->m[k].size);
     strcpy(changed, e->text);
@@ -583,7 +605,9 @@ static void trials(int i, uint32_t n, const Rest* r, const char* what, int count
         static Input e;
         const Input* const from = &in[rnd(3) ? (uint32_t)nin - 1 - rnd((uint32_t)(nin > 3 ? 3 : nin)) : rnd((uint32_t)nin)];
         e = *from;
+        plain = !t && !synthetic;
         start(&e, r);
+        plain = 0;
         if (t || synthetic) for (int k = (int)rnd(3); k >= 0; k--) vary(h, u, &e); /* (first the call as it is: the only comparison for the hardware's) */
         snprintf(e.text, sizeof e.text, "%s", changed);
         if (rnd(4)) disturb(&from->t);
@@ -617,7 +641,7 @@ void rv_checked(uint32_t at) {
     quiet = bad[i] >= SHOWN;
     if (!own && !some) { g_rv_enter(g_rv_lo + h->orig); return; }
     const Rest r = rest();
-    const int budget = g_cpu.budget;
+    const int budget = g_cpu.budget, last = !h->twice; /* (what talks to the hardware runs once, after the trials: what it calls is compared there) */
     take(0);
     inside = 1;
     if (own && h->twice) { /* (what talks to the hardware is not run twice; in trials it can be) */
@@ -640,7 +664,7 @@ void rv_checked(uint32_t at) {
         compared[i]++;
         if (e) LOG("CHECK %08X, %s: the C meets %s (%08X at %08X of the program: addr2line)", (unsigned)at, what, how[e], (unsigned)trap_at, (unsigned)trap_pc);
         bad[i] += e ? 1 : (compare(h, what, r.cpu.r[29], g_cpu.r[2], cv, c, 0) | gte_differs(h, what, &g_gte, &cgte)) != 0;
-    } else {
+    } else if (!last) {
         rest_back(&r);
         g_rv_enter(g_rv_lo + h->orig);
     }
@@ -661,8 +685,9 @@ void rv_checked(uint32_t at) {
         give(4);
     }
     rest_back(&after);
-    g_cpu.budget = after.cpu.budget + budget - (1 << 30);
+    g_cpu.budget = last ? budget : after.cpu.budget + budget - (1 << 30);
     inside = 0;
+    if (last) g_rv_enter(g_rv_lo + h->orig);
 }
 /* what came of it */
 void rv_check_report(void) {

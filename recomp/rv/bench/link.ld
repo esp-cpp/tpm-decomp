@@ -15,7 +15,7 @@ SECTIONS {
   .data : AT(ADDR(.data) + LOAD) { *(.data .data.*) __global_pointer$ = . + 0x800; *(.sdata .sdata.*) . = ALIGN(4); } > HOST
   __image_load = LOADADDR(.text);
   __image_end = .;
-  .bss (NOLOAD) : { __bss_start = .; *(.bss.g_ram) *(.bss.g_rv_page) *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) . = ALIGN(4); __bss_end = .; } > HOST
+  .bss (NOLOAD) : { __bss_start = .; *(.bss.g_ram) *(.bss.g_rv_page) . = ALIGN(256); g_rv_kept = .; *(.bss.kept) . = g_rv_kept + 256; *(.sbss .sbss.*) *(.bss .bss.*) *(COMMON) . = ALIGN(4); __bss_end = .; } > HOST
   . = ALIGN(16);
   end = .; _end = .;
   __stack_top = ORIGIN(HOST) + LENGTH(HOST);

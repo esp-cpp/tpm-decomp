@@ -62,7 +62,7 @@ static void io_log(char k, uint32_t a, uint32_t v, int size) {
 #ifdef RV_CHECK
 extern int g_rv_trials, g_rv_nonly;
 extern uint32_t g_rv_only[1200];
-extern void rv_check_report(void);
+extern void rv_check_report(void), rv_check_set(const char* s);
 #else
 #define rv_trial_end(why) ((void)0)
 volatile int g_rv_trial, g_rv_guard; /* (crt0.S) */
@@ -71,26 +71,62 @@ void rv_trial_trap(uint32_t cause, uint32_t why, uint32_t v) {}
 #ifdef RV_CHECK
 extern uint32_t g_rt_rand_page[1024];
 #define g_io_writes (g_rt_rand_page + 1) /* how many, which (check.c; a trial can write there); [3]: a trial's number */
-#define SPU(a) (((a) & 0x1FFFFFFF) - 0x1F801C00u < 0x280u) /* (in a trial it takes everything) */
+/* In a trial the SPU and the CD drive take everything: their registers, their DMA channels, their wait states. What a run
+ * has written there it reads again (kept in the same page; check.c forgets it before each run), the rest is nothing, or
+ * numbers: the same for both. The SPU's transfers are over at once; the drive has a sector */
+static const struct { uint32_t at, bytes; } taken_at[] = {{0x1F801C00, 0x280}, {0x1F8010B0, 28}, {0x1F801014, 16}, {0x1F8010F0, 4}, {0x1F801800, 4}};
+typedef struct { uint16_t v[0x160]; uint8_t written[0x160]; } Taken;
+#define g_taken ((Taken*)(g_rt_rand_page + 8))
+#define DMA3 (0x280 / 2) /* MADR, BCR, CHCR: two each */
+#define DMA4 (DMA3 + 8)
+static int reg_taken(uint32_t a) { /* a halfword's place; -1: other hardware */
+    int k = 0;
+    for (unsigned i = 0; i < sizeof taken_at / sizeof *taken_at; k += (int)taken_at[i++].bytes / 2)
+        if ((a & 0x1FFFFFFF) - taken_at[i].at < taken_at[i].bytes) return k + (int)((a & 0x1FFFFFFF) - taken_at[i].at) / 2;
+    return -1;
+}
+static uint32_t taken_read(uint32_t a) {
+    const int k = reg_taken(a);
+    const uint32_t h = ((a * 16777619u) ^ g_rt_rand_page[3]) * 2654435761u;
+    if ((a & 0x1FFFFFFF) == 0x1F801800) return 0x58; /* (it has data, and takes parameters) */
+    if (k == 0x1AE / 2 && g_taken->written[0x1AA / 2]) return g_taken->v[0x1AA / 2] & 0x3F; /* (SPUSTAT: what SPUCNT says) */
+    if (g_taken->written[k]) return k == DMA3 + 5 || k == DMA4 + 5 ? g_taken->v[k] & ~0x100u : g_taken->v[k]; /* (CHCR: not busy) */
+    return g_rt_rand_page[3] & 1 ? (h >> 16) & 0x7FFF : 0;
+}
+/* a sector's next words, to where src/stream.c wants them: its place (mostly the one that is expected, now and then the
+ * piece's last), what the first one of a piece says, or any data */
+static void taken_sector(void) {
+    const uint32_t r = g_rt_rand_page[3], n = g_taken->v[DMA3 + 2], d = 0x800B2ED4 + 28 * (LW(RT_PTR(0x800B2EB4)) & 1);
+    uint32_t to = RT_PTR(g_taken->v[DMA3] | (g_taken->v[DMA3 + 1] & 0x1F) << 16);
+    if (n == 3 && !(r >> 8 & 7)) SW(RT_PTR(d + 24), LW(RT_PTR(d + 16)));
+    for (uint32_t i = 0; i < n; i++, to += 4)
+        SW(to, n == 3 && !i && (r >> 4 & 7) ? (LW(RT_PTR(d + 16)) & 0xFFFFFF) | 2u << 24 : n == 4 && i == 1 && (r >> 11 & 1) ? 0 : n == 4 ? r * (i + 1) >> 11 : r * (i + 1));
+}
+#define TAKEN(a) (reg_taken(a) >= 0)
 #else
-static uint32_t g_rt_rand_page[4], g_io_writes[2];
-#define SPU(a) 0
+static uint32_t g_io_writes[2];
+#define TAKEN(a) 0
+#define taken_read(a) 0
 #endif
 uint32_t __wrap_mem_read_slow(uint32_t a, int size) {
-    if (g_rv_trial && SPU(a)) { /* (nothing, or numbers: the same for both) */
-        const uint32_t h = ((a * 16777619u) ^ g_rt_rand_page[3]) * 2654435761u;
-        return g_rt_rand_page[3] & 1 ? (h >> 16) & 0x7FFF : 0;
-    }
+    if (g_rv_trial && TAKEN(a)) return size == 4 ? taken_read(a) | taken_read(a + 2) << 16 : taken_read(a);
     rv_trial_end(3);
     const uint32_t v = __real_mem_read_slow(a, size);
     io_log('R', a, v, size);
     return v;
 }
 void __wrap_mem_write_slow(uint32_t a, uint32_t v, int size) {
-    if (!SPU(a)) rv_trial_end(3);
+    if (!TAKEN(a)) rv_trial_end(3);
     g_io_writes[0]++;
     g_io_writes[1] = (((g_io_writes[1] ^ (a & 0x1FFFFFFF)) * 16777619u) ^ v) * 16777619u;
-    if (g_rv_trial) return;
+    if (g_rv_trial) {
+#ifdef RV_CHECK
+        const int at = reg_taken(a);
+        for (int k = 0; k < (size == 4 ? 2 : 1); k++) { g_taken->v[at + k] = (uint16_t)(v >> 16 * k); g_taken->written[at + k] = 1; }
+        if (at == DMA3 + 4) taken_sector();
+#endif
+        return;
+    }
     io_log('W', a, v, size);
     __real_mem_write_slow(a, v, size);
 }
@@ -186,7 +222,11 @@ void plat_spu_wait(volatile int* busy) { (void)busy; }
 int plat_list_async(void (*job)(void)) { (void)job; return 0; }
 void plat_list_wait(void) {}
 const char* plat_memcard_path(int port) { (void)port; return NULL; }
-void plat_audio(const int16_t* s, int frames) { audio_crc = crc(s, (size_t)frames * 4, audio_crc); }
+static FILE* audio_file; /* --audio FILE: what is heard (44100 Hz, 16 bits, stereo), from the start */
+void plat_audio(const int16_t* s, int frames) {
+    audio_crc = crc(s, (size_t)frames * 4, audio_crc);
+    if (audio_file) fwrite(s, 4, (size_t)frames, audio_file);
+}
 uint64_t plat_time_us(void) { return instret(); } /* (only g_rt_prof's: what drawing and sound take) */
 uint16_t plat_pad_buttons(int port) {
     if (port) return 0;
@@ -339,9 +379,11 @@ int main(void) {
         }
 #endif
 #ifdef RV_CHECK
+        else if (!strcmp(a[i], "--set")) rv_check_set(a[++i]);
         else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
         else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
+        else if (!strcmp(a[i], "--audio")) audio_file = fopen(a[++i], "wb");
         else if (!strcmp(a[i], "--voices")) count_voices = 1;
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);

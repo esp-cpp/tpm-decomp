@@ -110,7 +110,7 @@ void func_8001FD00(s32 kind, SVec* at, s32 c, s32 d, s32 e, s32 f, s32 g, u32 co
 /* it comes apart (or is whole again) */
 void func_8002F340(Skeleton* s) {
     Model* model = ADDR24(s->model);
-    SVec v;
+    KEPT SVec v; /* (the sound follows it: it goes on after this) */
     s16 i;
     func_800214FC(s->body);
     v.x = s->bones[0].t[0];

@@ -197,14 +197,22 @@ RV_NATIVE(X)
 #define Y(a, name, args, result, twice) {a, name, 0, args, result, twice},
 #else /* testing: every call of one is a comparison (bench/check.c), and a trial there does not get to the hardware */
 #define X(a, name, wrap) {a, trial_##name, wrap, -1},
-#define T(a, name, wrap) static void trial_##name(void) { if (!rv_asks(a, #name)) hle_##name(); }
+#define T(a, name, wrap) static void trial_##name(void) { if (!rv_asks(a)) hle_##name(); }
 RV_HLE(T)
 #define Y(a, name, args, result, twice) {a, name, 1, args, result, twice, check_##name},
 #define Z(a, name, args, result, twice) static void check_##name(void) { rv_checked(a); }
 RV_NATIVE(Z)
 uint32_t g_rv_checking; /* the function whose C runs */
+static void original(uint32_t a);
+#define L(a, args) static void lib_##a(void) { if (!rv_asks(0x##a)) original(0x##a); }
+RV_LIB(L)
+#define M(a, args) {0x##a, lib_##a, 1, -1},
 #endif
-RvHle g_rv_hle[] = {RV_HLE(X) RV_NATIVE(Y)};
+#ifndef RV_CHECK
+#undef RV_LIB
+#define RV_LIB(M)
+#endif
+RvHle g_rv_hle[] = {RV_HLE(X) RV_LIB(M) RV_NATIVE(Y)};
 #undef X
 #undef Y
 const unsigned g_rv_nhle = sizeof g_rv_hle / sizeof g_rv_hle[0];
@@ -297,7 +305,7 @@ static void strict_top(uint32_t pc, uint32_t w) {
 /* (a trial with an address of nothing does not count: the original's are read through 0 or from the hardware) */
 static void strict(uint32_t pc, uint32_t w, uint32_t ea) {
     if (!g_rv_trial || (!(W_OP(w) >= 32 && W_OP(w) <= 46) && W_OP(w) != 50 && W_OP(w) != 58)) return;
-    if ((ea & 0x1FFFFFFFu) - 0x1F801C00u < 0x280u) return; /* (the SPU's registers) */
+    if ((ea & 0x1FFFFFFFu) - 0x1F801000u < 0x2000u) return; /* (the hardware: bench_main.c) */
     if (g_rv_trial == 2 && ea >> 27 == 9) return; /* (a variable of the C's) */
     if (ea - RT_PTR(0) >= RAM_SIZE && (ea & 0x7FFFFFFFu) - CODE_FN(g_scratch) >= SCRATCH_SIZE) {
         rv_null(pc, ea);
@@ -495,6 +503,14 @@ const void* rv_interp(uint32_t pc) {
     const void* h;
     TIMED(1, h = interp(pc));
     return h;
+}
+
+/* Decompiled C that waits for an interrupt (include_asm.h's WAITS): time goes on to the next one */
+void rv_waits(void) {
+#ifdef RV_CHECK
+    if (g_rv_trial) return;
+#endif
+    hw_vsync_poll();
 }
 
 /* ---- start ---- */
