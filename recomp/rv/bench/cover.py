@@ -17,7 +17,7 @@ import sys
 D = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../..') + '/'
 exe=open(D+'disks/us/SLUS_008.84','rb').read()
 w=lambda a: struct.unpack_from('<I',exe,a-0x80010000+0x800)[0]
-names=[m for f in ('game','game_57738','game_5B67C','game_5D970') for m in re.findall(r'INCLUDE_ASM\("[^"]*", (\w+)\)',open(D+f'src/{f}.c').read())]
+names=[m for f in glob.glob(D+'src/*.c') for m in re.findall(r'INCLUDE_ASM\("[^"]*", (\w+)\)',open(f).read())]
 syms={m[1]:int(m[2],16) for f in ('symbols.psyq.us.txt','symbols.us.txt') for m in re.finditer(r'^(\w+)\s*=\s*0x([0-9A-Fa-f]+)',open(D+'config/'+f).read(),re.M)}
 at={(int(n[5:],16) if n.startswith('func_') else syms[n]):n for n in names}
 cfg=open(D+'recomp/rv/rv_config_us.h').read()

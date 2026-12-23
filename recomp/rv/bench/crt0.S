@@ -54,7 +54,12 @@ _start:
 	# a trap: say so (semihosting's exit with an error code) instead of looping
 	.globl _trap
 	.balign 4
-_trap:	csrr a2, mepc
+_trap:	csrw mscratch, t0
+	la t0, g_rv_guard         # (a comparison's: check.c goes on)
+	lw t0, 0(t0)
+	bnez t0, 1f
+	csrr t0, mscratch
+	csrr a2, mepc
 	csrr a3, mcause
 	csrr a4, mtval
 	mv a5, ra
@@ -67,5 +72,16 @@ _trap:	csrr a2, mepc
 	call printf
 	li a0, 99
 	call exit
+1:	csrr t0, mepc
+	csrw mscratch, t0
+	la t0, rv_trial_trap      # in machine mode again
+	csrw mepc, t0
+	csrw mie, zero            # (the timer's would come again)
+	li t0, 0x1800
+	csrs mstatus, t0
+	mv a2, a1
+	mv a1, a0
+	csrr a0, mcause
+	mret
 	.section .rodata
 trap_text: .asciz "TRAP at %08x cause %x value %08x ra %08x\n"

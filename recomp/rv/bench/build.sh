@@ -6,29 +6,36 @@ B=$(cd "$(dirname "$0")" && pwd); R=$(cd "$B/../.." && pwd); D=$(cd "$R/.." && p
 kind=$1; out=$2; shift 2
 CC=${CC:-riscv32-esp-elf-gcc}
 ARCH="-march=rv32imafc_zicsr_zifencei_zicntr -mabi=ilp32f"
-P=$R/psyz/psyz
+P=${PSYZ:-$R/psyz}/psyz
 WORK=${WORK:-$D/build/rv-bench}; O=$WORK/obj-$(basename "$out" .elf); GEN=${GEN:-$WORK/gen}
 mkdir -p "$O"
 EXE=${EXE:-$D/disks/us/SLUS_008.84}
-CF="$ARCH -O2 -g -w -fno-strict-aliasing -ffunction-sections -fdata-sections -fomit-frame-pointer -I$R/runtime -I$P/include -I$P/src -I$R/psyz/decomp/src/libspu -DSOFT_RASTER_NO_PIE -Dgetenv=bench_getenv -D_Thread_local= -D__thread= $*"
+CF="$ARCH -O2 -g -w -fno-strict-aliasing -ffunction-sections -fdata-sections -fomit-frame-pointer -I$R/runtime -I$P/include -I$P/src -I${PSYZ:-$R/psyz}/decomp/src/libspu -DSOFT_RASTER_NO_PIE -Dgetenv=bench_getenv -D_Thread_local= -D__thread= $*"
 srcs=("$R"/runtime/*.c "$P/src/psyz/psyz_spu.c" "$P/src/psyz/psyz_mcd.c")
 if [ "$kind" = c ]; then
   [ -f "$GEN/recomp_table.c" ] || python3 "$D/tools/recomp.py" "$EXE" "$GEN" --files 16 --scratch-sites "$D/config/scratch_sites.us.txt" ${DISC:+--disc "$DISC"} $RECOMP_FLAGS
   CF="$CF -I$GEN"; srcs+=("$GEN"/recomp_*.c)
 else
-  CF="$CF -DRT_RV -I$R/rv"; native=("$D"/src/*.c "$R"/rv/*.S); srcs+=("$R"/rv/*.c)
+  CF="$CF -DRT_RV -I$R/rv"; native=("$D"/src/*.c "$R"/rv/*.S); srcs+=("$R"/rv/*.c "$B/check.c")
 fi
+# (an object is good if nothing it can depend on is newer, and the flags are the same)
+[ "$(cat "$O/flags" 2>/dev/null)" = "$CC $CF" ] || rm -f "$O"/*.o; echo "$CC $CF" > "$O/flags"
+newest=$(ls -t "$R"/runtime/*.h "$R"/rv/*.h "$B/build.sh" | head -1)
+good() { [ -f "$2" ] && [ "$2" -nt "$1" ] && [ "$2" -nt "$newest" ]; }
 objs=()
 for s in "${srcs[@]}"; do
   o=$O/$(basename "$s" .c).o; objs+=("$o")
+  good "$s" "$o" && continue
+  rm -f "$o" # (one that does not compile is missed at the link)
   while [ $(jobs -rp | wc -l) -ge 8 ]; do sleep 0.05; done
   $CC $CF -c "$s" -o "$o" &
 done
 for s in "${native[@]}"; do # the decompiled functions (recomp/native.us.txt), and the game's names for them
-  o=$O/$(basename "${s%.*}").o; objs+=("$o")
-  $CC $ARCH -O2 -g -w -fno-strict-aliasing -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -Dmain=tpm_main -I"$D/include" -c "$s" -o "$o" &
+  o=$O/$(basename "${s%.*}").o; objs+=("$o"); rm -f "$o"
+  $CC $ARCH -O2 -g -w -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -Dmain=tpm_main -I"$D/include" -c "$s" -o "$o" &
 done
-$CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o"
+rm -f "$O/bench_main.o"; $CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o" || { wait; exit 1; }
 wait
+rm -f "$out"
 $CC $ARCH -nostartfiles -T "$B/link.ld" -specs=semihost.specs -Wl,--gc-sections,--no-warn-rwx-segments,--wrap=mem_read_slow,--wrap=mem_write_slow,--wrap=rt_poll -o "$out" "$B/crt0.S" "$O/bench_main.o" "${objs[@]}" -lm
 echo "built $out"

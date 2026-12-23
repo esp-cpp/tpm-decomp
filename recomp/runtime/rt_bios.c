@@ -16,7 +16,12 @@
 #define V0 g_cpu.r[2]
 
 static uint32_t heap_base, heap_size, heap_next;
+#ifdef RV_CHECK /* (rv/bench/check.c: in a page a trial may write to) */
+uint32_t g_rt_rand_page[1024] __attribute__((aligned(4096))) = {1};
+#define g_rt_rand_seed g_rt_rand_page[0]
+#else
 uint32_t g_rt_rand_seed = 1;
+#endif
 
 static void events_reset(void);
 void rt_bios_init(void) {
@@ -308,6 +313,10 @@ static void bios_c0(uint32_t fn) {
 }
 
 void rt_bios(uint32_t table, uint32_t fn) {
+#ifdef RV_CHECK /* (rv/bench/check.c: a trial gets the C library only, for the rest a number) */
+    extern int rv_asks(uint32_t what, const char* name);
+    if ((table != 0xA0 || fn < 0x15 || fn > 0x30) && rv_asks(table << 8 | fn, "")) return;
+#endif
     switch (table) {
     case 0xA0: bios_a0(fn); break;
     case 0xB0: bios_b0(fn); break;
@@ -316,6 +325,10 @@ void rt_bios(uint32_t table, uint32_t fn) {
 }
 
 void rt_fatal(const char* fmt, ...) {
+#ifdef RV_CHECK
+    extern void rv_trial_end(int why);
+    rv_trial_end(4);
+#endif
     va_list ap;
     va_start(ap, fmt);
     printf("[rt] FATAL: ");

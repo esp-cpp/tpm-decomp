@@ -1,36 +1,32 @@
 #!/bin/bash
-# DISC=<disc.bin> check.sh [case...]: every decompiled function that runs (recomp/native.us.txt) against the original,
-# call by call from the same memory (rv_rt.c's RV_CHECK), in cases.py's cases (default: one of the first level's, the
-# movies and all other levels: some minutes). What differs, and how often each was compared.
-#   N: so many calls of each, then every 64th (100). NOBUILD=1: with the last build. JOBS (10), T: seconds a case may take
+# DISC=<disc.bin> check.sh [function or case...]: decompiled functions that run (recomp/native.us.txt) against the
+# original, call by call from the same memory, and in trials with other values (check.c), in cases.py's cases.
+#   check.sh                                all of them, in all cases but B D F (some minutes on ten cores)
+#   check.sh func_80020B40 0x80022280 ...   these, in the cases that call them most (CASES=4 of them)
+#   check.sh @src/effects.c                 those of a file; add cases by name (A, L3) to choose them yourself
+# Prints what differs, and which blocks of the original (addresses without 0x800) were never compared.
+#   TRIALS (12): for each call that gets some; 0: none. N (100): calls compared, then every 64th. M (4): differences shown
+#   for each function. NOBUILD=1: with the last build. JOBS (10): QEMUs at a time, on the whole machine. T: seconds a case may take
 H=$(cd "$(dirname "$0")" && pwd); D=$(cd "$H/../../.." && pwd); W=${WORK:-$D/build/rv-bench}
-: "${DISC:?the disc image}"; EXE=${EXE:-$D/disks/us/SLUS_008.84}; R=$W/check
-[ -n "$NOBUILD" ] || WORK=$W "$H/build.sh" rv "$W/check.elf" -DRV_CHECK=${N:-100} $CFL | grep -v '^built'
-cs=${*:-A C E M L1 L2 L3 L4 L5 L6 L7 L8 L9 L10}
+: "${DISC:?the disc image}"; EXE=${EXE:-$D/disks/us/SLUS_008.84}; R=$W/check; mkdir -p "$R"
+mkdir "$R/lock" 2>/dev/null || { kill -0 "$(cat "$R/lock/pid" 2>/dev/null)" 2>/dev/null && { echo "another check.sh runs here"; exit 1; }; }
+echo $$ > "$R/lock/pid"; trap 'rm -r "$R/lock"' EXIT
+[ "$D/recomp/native.us.txt" -nt "$D/recomp/rv/rv_config_us.h" ] && { "$D/recomp/rv/names.sh" || exit 1; }
+[ -n "$NOBUILD" ] || rm -f "$W/check.elf"
+[ -n "$NOBUILD" ] || WORK=$W "$H/build.sh" rv "$W/check.elf" -DRV_CHECK=${N:-100} -DRV_COUNT -DRV_CODE_BYTES=0x200000u $CFL | grep -v '^built'
+[ -f "$W/check.elf" ] || exit 1
+plan=$(python3 -I "$H/plan.py" "$D" "${CASES:-4}" "$@") || exit 1 # a line of cases, a line of functions (none: all)
+cs=$(sed -n 1p <<< "$plan"); fs=$(sed -n 2p <<< "$plan")
 python3 -I "$H/cases.py" "$EXE" "$DISC" "$R" $cs || exit 1
 for x in $cs; do
-  while [ $(jobs -rp | wc -l) -ge ${JOBS:-10} ]; do sleep 1; done
-  timeout ${T:-1500} "$H/run.sh" "$W/check.elf" "$R/$x" > "$R/$x/log" 2>&1 &
+  { [ "${TRIALS:-12}" = 0 ] || printf -- '--trials\n%s\n' "${TRIALS:-12}"; for f in $fs; do printf -- '--only\n%s\n' "$f"; done; } >> "$R/$x/args.txt"
+  ( slots=${TMPDIR:-/tmp}/tpm-bench-slots; mkdir -p "$slots" # (a place among the machine's QEMUs)
+    while :; do for k in $(seq ${JOBS:-10}); do
+      if mkdir "$slots/$k" 2>/dev/null; then sh -c 'echo $PPID' > "$slots/$k/pid"; s=$slots/$k; break 2; fi
+      p=$(cat "$slots/$k/pid" 2>/dev/null); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null && rm -f "$slots/$k/pid" && rmdir "$slots/$k" 2>/dev/null
+    done; sleep 1; done
+    trap 'rm -f "$s/pid"; rmdir "$s"' EXIT
+    timeout ${T:-1500} "$H/run.sh" "$W/check.elf" "$R/$x" 2>&1 | head -c 30000000 > "$R/$x/log" ) &
 done
 wait
-python3 -I - "$D/recomp/native.us.txt" "$R" ${M:-4} $cs <<'PY'
-import collections, re, sys
-native, R, most, cases = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
-n, seen = collections.Counter(), collections.defaultdict(collections.Counter)
-for c in cases:
-    lines = 0
-    for l in open(f"{R}/{c}/log", errors="ignore"):
-        lines += l.startswith("F ")
-        if m := re.search(r"COMPARED (\w+): (\d+) of (\d+), (\d+) differ", l):
-            for k, g in zip("cnd", m.groups()[1:]): n[m[1], k] += int(g)
-        elif m := re.search(r"CHECK (\w+)(.*)", l): seen[m[1]][re.sub(r", call \d+", "", m[2])] += 1
-        elif re.search(r"FATAL|TRAP|\bBREAK\b", l): print(f"{c}: {l.strip()}")
-    if not lines: print(f"{c}: nothing ran; see {R}/{c}/log")
-for a in sorted(seen):
-    for what, k in seen[a].most_common(most): print(f"{a}{what}  ({k} times)")
-names = [(l.split()[0][2:].upper(), l.split()[1]) for l in open(native) if l.startswith("0x")]
-ok = [a for a, _ in names if n[a, "c"] and not n[a, "d"]]
-print(f"{len(ok)} of {len(names)} the same; the fewest calls compared:", " ".join(f"{a}={n[a, 'c']}" for a in sorted(ok, key=lambda a: n[a, "c"])[:12]))
-print("differ:", " ".join(f"{b} ({n[a, 'd']} of {n[a, 'c']})" for a, b in names if n[a, "d"]) or "none")
-print("not compared (calls):", " ".join(f"{b} ({n[a, 'n']})" for a, b in names if not n[a, "c"]))
-PY
+python3 -I "$H/report.py" "$D" "$R" ${M:-4} "$cs" "$fs"

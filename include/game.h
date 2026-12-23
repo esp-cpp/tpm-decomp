@@ -19,7 +19,8 @@
  * address of what is next. In the port the game's addresses are the host's, all in the same 16 MB. */
 #ifdef TPM_PORT
 extern u8 g_rv_page[];
-#define ADDR24(WORD) ((void*)(((u32)(WORD) & 0xFFFFFF) | ((u32)g_ram & 0xFF000000)))
+static inline void* ADDR24_(u32 at) { return at != 0 ? (void*)(at | ((u32)g_ram & 0xFF000000)) : NULL; }
+#define ADDR24(WORD) ADDR24_((u32)(WORD) & 0xFFFFFF)
 #define SCRATCH(OFFSET) ((void*)(g_rv_page + 4096 + (OFFSET)))
 #else
 #define ADDR24(WORD) ((void*)((u32)(WORD) & 0xFFFFFF))
@@ -63,10 +64,10 @@ void AddPrim(void* ot, void* prim);
 void func_80084368(void);                 /* the camera's matrix to the GTE */
 s32 func_800848A4(void* at);              /* how far a point is, in the list's depths */
 void func_80084448(SVec* in, u32* xy, s32 n); /* points to the screen */
-s32 func_80084ADC(s32 angle);             /* cosine, sine (4096: a whole turn) */
+s32 func_80084ADC(s32 angle);             /* sine, cosine (4096: a whole turn) */
 s32 func_80084AD8(s32 angle);
 u32 func_8005DA0C(u32 color, s32 fade);   /* a color on its way to black (0..4096) */
-void func_8005D970(u32 from, u32 to, s32 at); /* and one to another (0..256): the GTE has it, func_8005DA3C gets it */
+void func_8005D970(u32 to, u32 from, s32 at); /* and one to another (0..256: the first): the GTE has it, func_8005DA3C gets it */
 u32 func_8005DA3C(void);
 /* pictures that face the camera, made in the scratchpad and drawn 64 at a time */
 typedef struct {
@@ -92,7 +93,7 @@ typedef struct {
 typedef struct {
     /* 0x0 */ s16 x, y, z;
     /* 0x6 */ s16 state;
-    /* 0x8 */ s16 what; /* -1: nothing; 0x8000: once */
+    /* 0x8 */ s16 what; /* -1: nothing; 0x8000: switched off */
     /* 0xA */ s16 radius;
 } Trigger; /* size = 0xC */
 /* where an actor comes from */
@@ -145,7 +146,7 @@ typedef struct {
 extern Viewer* D_8007A08C;
 extern Level* D_8009A9A0;
 extern s32 D_800B6AD4; /* its number */
-extern s32 D_800B7780; /* a frame's time, 4096: 1/30 s */
+extern s32 D_800B7780; /* a frame's time, 4096: a second */
 
 /* ---- animation ---- */
 typedef struct {
@@ -215,7 +216,7 @@ typedef struct {
 } ModelPart; /* size = 0x18 */
 typedef struct {
     /* 0x00 */ s16 unk0;
-    /* 0x02 */ s8 kind;
+    /* 0x02 */ u8 kind;
     /* 0x03 */ s8 unk3[4];
     /* 0x07 */ s8 part; /* -1: nothing is drawn */
     /* 0x08 */ s32 unk8[4];

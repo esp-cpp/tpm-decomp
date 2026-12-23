@@ -2,6 +2,10 @@
 """A function of the original executable as compact pseudo-C: something to read while writing the real C in src/.
 
     tools/show.py 80037E0C [more addresses or names...]      (disks/us/SLUS_008.84)
+    tools/show.py --asm 80037E0C ...      the instructions, five to a line
+    tools/show.py @src/anim.c             those of a file that are not decompiled yet (--all: all of them)
+    tools/show.py --who 8002FE68 ...      who calls it
+    tools/show.py --native                recomp/native.us.txt's arguments and results against what the original reads and gives
 
 Expressions are folded, delay slots are in their place, what saves registers is left out, and forward branches and loops
 are nested where they nest. p->h1E is the s16 at p + 0x1E (w: s32, hu: u16, b: s8, bu: u8), D_xxxxxxxx.w8 the s32 at
@@ -252,7 +256,7 @@ def result(a):
                     r, wr = info(word(q + 4))
                     if "v0" in r: RESULT[a] = True
                     if word(q) >> 26 == 3 or "v0" in wr or word(q) >> 26 == 0: break
-                    q += 4
+                    q = (0x80000000 | (word(q) & 0x3FFFFFF) << 2) - 4 if word(q) >> 26 == 2 else q + 4
                 q += 4
     return RESULT[a] is not False
 
@@ -404,6 +408,14 @@ class Fn:
                     inn[n] = dict(m); work.append(n)
         self.inn = inn
 
+    def text_quiet(self):
+        """the frame and what is loaded from the stack, without a word"""
+        self.frame, self.loads = 0, set()
+        for p in self.blocks[0]:
+            if self.W[p] >> 16 == 0x27BD: self.frame = max(self.frame, -s16(self.W[p] & 0xFFFF))
+        for w in self.W.values():
+            if w >> 26 in LOADS and w >> 21 & 31 == 29: self.loads.add(s16(w & 0xFFFF))
+
     def keeps(self, k, r, v):
         """whether everything that reads r after block k knows it is the constant v"""
         seen, work = set(), list(self.succ[k])
@@ -419,7 +431,7 @@ class Fn:
         a, e, W, blocks, succ, live, lin_, slots, tables, inn = self.a, self.e, self.W, self.blocks, self.succ, self.live, self.lin, self.slots, self.tables, self.inn
         # statements of each block
         self.frame = 0
-        saved = set()
+        self.saved = {} # where the caller's registers are
         for p in blocks[0]:
             w = W[p]
             if w >> 16 == 0x27BD: self.frame = -s16(w & 0xFFFF)
@@ -583,7 +595,7 @@ class Fn:
                 else: setr(rt, ("op", {12: "&", 13: "|", 14: "^"}[o], x, const(w & 0xFFFF)))
             elif o == 15: setr(rt, const(w << 16))
             elif o in LOADS:
-                if rs == "sp" and rt in KEPT and rt != "gp" and self.frame: return  # (restores)
+                if rs == "sp" and rt in KEPT and rt != "gp" and self.saved.get(rt) == im: return  # (restores)
                 e = ("m", LOADS[o], use(rs, i), im & 0xFFFFFFFF)
                 if rs == "sp" and "sp" not in reg: e = ("m", LOADS[o], ("r", "sp"), im & 0xFFFFFFFF)
                 if o in (34, 38):
@@ -592,7 +604,9 @@ class Fn:
                 if rt in regs(e) and False: pass
                 setr(rt, e)
             elif o in STORES:
-                if rs == "sp" and first and rt in KEPT and get(rt) == ("r", rt): return  # (saves)
+                if rs == "sp" and first and rt in KEPT and get(rt) == ("r", rt) and rt not in self.saved: # (saves)
+                    self.saved[rt] = im
+                    return
                 x, y = use(rs, i), use(rt, i)
                 flush_mem(i)
                 x, y = (get(rs) if x != get(rs) else x), (get(rt) if y != get(rt) else y)
@@ -840,8 +854,62 @@ class Fn:
         flush()
 
 
+def dis(a):
+    w = word(a)
+    op, s, t, d, sa, f, im = w >> 26, R[w >> 21 & 31], R[w >> 16 & 31], R[w >> 11 & 31], w >> 6 & 31, w & 63, w & 0xFFFF
+    si, bt = s16(im), "%05X" % ((a + 4 + s16(im) * 4) & 0xFFFFF)
+    if not w: return "nop"
+    if op == 0:
+        if f in (0, 2, 3): return "%s %s,%s,%d" % ({0: "sll", 2: "srl", 3: "sra"}[f], d, t, sa)
+        if f == 8: return "jr " + s
+        if f == 9: return "jalr " + s
+        if f in (4, 6, 7): return "%s %s,%s,%s" % ({4: "sllv", 6: "srlv", 7: "srav"}[f], d, t, s)
+        if f in (12, 13): return ("syscall", "break")[f - 12]
+        if 16 <= f < 20: return ("mfhi ", "mthi ", "mflo ", "mtlo ")[f - 16] + (s if f & 1 else d)
+        if 24 <= f < 28: return "%s %s,%s" % (("mult", "multu", "div", "divu")[f - 24], s, t)
+        n = {32: "add", 33: "addu", 34: "sub", 35: "subu", 36: "and", 37: "or", 38: "xor", 39: "nor", 42: "slt", 43: "sltu"}
+        return "%s %s,%s,%s" % (n.get(f, "special%d" % f), d, s, t)
+    if op == 1: return "%s %s,%s" % ("bgez" if w >> 16 & 1 else "bltz", s, bt)
+    if op in (2, 3): return "%s %s" % (("j", "jal")[op - 2], ("%05X" % ((w & 0x3FFFFFF) << 2 & 0xFFFFF)) if op == 2 else name(0x80000000 | (w & 0x3FFFFFF) << 2))
+    if op in (4, 5): return "%s %s,%s,%s" % (("beq", "bne")[op - 4], s, t, bt)
+    if op in (6, 7): return "%s %s,%s" % (("blez", "bgtz")[op - 6], s, bt)
+    if op == 15: return "lui %s,%#x" % (t, im)
+    if op < 16: return "%s %s,%s,%s" % (("addi", "addiu", "slti", "sltiu", "andi", "ori", "xori")[op - 8], t, s, si if op < 12 else hex(im))
+    if op == 18: return "gte %07x" % (w & 0x1FFFFFF) if w >> 25 & 1 else "%s %s,%d" % ({0: "mfc2", 2: "cfc2", 4: "mtc2", 6: "ctc2"}.get(w >> 21 & 31, "cop2"), t, w >> 11 & 31)
+    n = {32: "lb", 33: "lh", 34: "lwl", 35: "lw", 36: "lbu", 37: "lhu", 38: "lwr", 40: "sb", 41: "sh", 42: "swl", 43: "sw", 46: "swr", 50: "lwc2", 58: "swc2"}
+    return "%s %s,%#x(%s)" % (n.get(op, "op%d" % op), t, si, s)
+
+
 if __name__ == "__main__":
     back = {v: k for k, v in SYM.items()}
     sys.setrecursionlimit(10000)
-    for q in sys.argv[1:]:
-        fn(back[q] if q in back else int(q.replace("func_", ""), 16)).text()
+    args = sys.argv[1:]
+    opts = [x for x in args if x.startswith("--")]
+    todo = []
+    for q in args:
+        if q[0] == "@":
+            text = open(os.path.join(ROOT, q[1:])).read()
+            for m in re.finditer(r'(#ifndef NON_MATCHING\n)?INCLUDE_ASM\("[^"]*", (\w+)\)', text):
+                if not m[1] or "--all" in opts: todo.append(m[2])
+        elif not q.startswith("--"): todo.append(q)
+    if "--native" in opts:
+        for l in open(os.path.join(ROOT, "recomp/native.us.txt")):
+            if not l.startswith("0x"): continue
+            x = l.split()
+            a, f = int(x[0], 16), fn(int(x[0], 16))
+            f.text_quiet()
+            stack = max([(k - f.frame) // 4 + 1 for k in f.loads if k >= f.frame + 16] or [0])
+            most = max([int(r[1]) + 1 for r in f.lin[0] if r in ("a0", "a1", "a2", "a3")] + [stack])
+            if most > int(x[2]): print("%s: %s arguments in native.us.txt, the original reads %d" % (x[1], x[2], most))
+            if "v" in x[3:] and result(a) and RESULT[a]: print("%s: no result in native.us.txt, and callers read one" % x[1])
+    for q in todo:
+        a = back[q] if q in back else int(q.replace("func_", ""), 16)
+        if "--who" in opts:
+            who = sorted({name(FUNCS[max(0, sum(1 for x in FUNCS if x <= p) - 1)]) for p in SITES.get(a, ())})
+            print("%s: %s" % (name(a), " ".join(who) or "nobody directly (a pointer, or never)"))
+        elif "--asm" in opts:
+            f = fn(a)
+            print("%s" % name(a))
+            L = ["%05X %s" % (x & 0xFFFFF, dis(x)) for x in range(a, f.e, 4)]
+            for k in range(0, len(L), 5): print(" | ".join(x.ljust(26) for x in L[k:k + 5]).rstrip())
+        else: fn(a).text()

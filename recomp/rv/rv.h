@@ -43,11 +43,16 @@ typedef struct {
     int args;             /* decompiled C, with so many arguments; -1: the runtime's, by g_cpu */
     int result, twice;
 #ifdef RV_CHECK
-    void (*check)(void);  /* (rv_rt.c) */
+    void (*check)(void);  /* (bench/check.c) */
 #endif
     uint32_t thunk, orig; /* offsets of the code */
 } RvHle;
 extern RvHle g_rv_hle[];
+#ifdef RV_CHECK
+void rv_checked(uint32_t a), rv_trial_end(int why), rv_null(uint32_t pc, uint32_t ea);
+int rv_asks(uint32_t what, const char* name); /* the runtime is called: noted; 1: in a trial, it has its answer */
+extern volatile int g_rv_trial;
+#endif
 extern const unsigned g_rv_nhle;
 /* C calls the game's functions at their addresses in guest RAM, the ones its pointers have too: once everything is
  * translated the first two words of each (never fewer) are a jump to here (rv_rt.c's rv_stamp), and rv_syms_us.S gives

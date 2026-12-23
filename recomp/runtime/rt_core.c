@@ -232,7 +232,16 @@ void rt_mtc0(int reg, uint32_t v) {
 void rt_rfe(void) { cop0_sr = (cop0_sr & ~0xFu) | ((cop0_sr >> 2) & 0xFu); }
 
 /* ---- traps ---- */
+#ifdef RV_CHECK /* (rv/bench/check.c) */
+extern void rv_trial_end(int why);
+#else
+#define rv_trial_end(why) ((void)0)
+#endif
 void rt_syscall(uint32_t pc) {
+#ifdef RV_CHECK
+    extern int rv_asks(uint32_t what, const char* name);
+    if (rv_asks(0x10000 | g_cpu.r[4], "")) return;
+#endif
     switch (g_cpu.r[4]) {
     case 1: /* EnterCriticalSection */
         g_cpu.r[2] = (cop0_sr & 0x401u) == 0x401u;
@@ -248,6 +257,7 @@ void rt_syscall(uint32_t pc) {
     }
 }
 void rt_break(uint32_t pc, uint32_t insn) {
+    rv_trial_end(4);
     RT_LOG("break %05X at %08X (ra %08X)", (unsigned)((insn >> 6) & 0xFFFFF),
            (unsigned)pc, (unsigned)g_cpu.r[31]);
 }

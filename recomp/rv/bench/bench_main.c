@@ -32,7 +32,7 @@ static uint64_t instret(void) {
 static FILE* disc;
 static uint32_t disc_sectors, audio_crc, max_frames = 600, every = 60;
 static const char* vram_file;
-static struct { uint32_t frame; uint16_t buttons; } presses[80];
+static struct { uint32_t frame; uint16_t buttons; } presses[200];
 static int npresses;
 
 static uint32_t crc_table[256];
@@ -59,12 +59,38 @@ static void io_log(char k, uint32_t a, uint32_t v, int size) {
         fprintf(io, "%c%d %08x %08x now %llu budget %d\n", k, size, (unsigned)a, (unsigned)v, (unsigned long long)g_now, (int)g_cpu.budget);
     if (io && io_at == io_from + io_n) { fclose(io); io = NULL; }
 }
+#ifdef RV_CHECK
+extern int g_rv_trials, g_rv_nonly;
+extern uint32_t g_rv_only[1200];
+extern void rv_check_report(void);
+#else
+#define rv_trial_end(why) ((void)0)
+volatile int g_rv_trial, g_rv_guard; /* (crt0.S) */
+void rv_trial_trap(uint32_t cause, uint32_t why, uint32_t v) {}
+#endif
+#ifdef RV_CHECK
+extern uint32_t g_rt_rand_page[1024];
+#define g_io_writes (g_rt_rand_page + 1) /* how many, which (check.c; a trial can write there); [3]: a trial's number */
+#define SPU(a) (((a) & 0x1FFFFFFF) - 0x1F801C00u < 0x280u) /* (in a trial it takes everything) */
+#else
+static uint32_t g_rt_rand_page[4], g_io_writes[2];
+#define SPU(a) 0
+#endif
 uint32_t __wrap_mem_read_slow(uint32_t a, int size) {
+    if (g_rv_trial && SPU(a)) { /* (nothing, or numbers: the same for both) */
+        const uint32_t h = ((a * 16777619u) ^ g_rt_rand_page[3]) * 2654435761u;
+        return g_rt_rand_page[3] & 1 ? (h >> 16) & 0x7FFF : 0;
+    }
+    rv_trial_end(3);
     const uint32_t v = __real_mem_read_slow(a, size);
     io_log('R', a, v, size);
     return v;
 }
 void __wrap_mem_write_slow(uint32_t a, uint32_t v, int size) {
+    if (!SPU(a)) rv_trial_end(3);
+    g_io_writes[0]++;
+    g_io_writes[1] = (((g_io_writes[1] ^ (a & 0x1FFFFFFF)) * 16777619u) ^ v) * 16777619u;
+    if (g_rv_trial) return;
     io_log('W', a, v, size);
     __real_mem_write_slow(a, v, size);
 }
@@ -100,6 +126,7 @@ static uint64_t ram_from, ram_to;
 void __real_rt_poll(void);
 uint64_t poll_in; /* the instructions in it, interrupts' code included */
 void __wrap_rt_poll(void) {
+    rv_trial_end(2);
 #ifdef RV_COUNT
     const uint64_t i0 = instret() - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd);
 #endif
@@ -172,7 +199,22 @@ uint16_t plat_pad_buttons(int port) {
 static uint32_t words[16]; /* --word ADDR: printed with each line */
 static int nwords;
 static int level = -1; /* --level N: what the title's menu starts (D_800B3BDA: it puts 0 there, and gives it back in the end) */
-void plat_vblank(void) { if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
+/* how long the sound effects' voices are heard: a build with decompiled functions is not at the same time as one
+ * without, so its sound is another one, but this has to be about the same (func_800127D0 once cut them all off) */
+static uint32_t voices_on, voice_was[24];
+static int count_voices; /* --voices: (looking at them makes the SPU mix in other steps: not in a comparison frame by frame) */
+static uint64_t voices_heard;
+static void voices(void) {
+    for (int v = 6; v < 24; v++) {
+        const uint32_t e = __real_mem_read_slow(0x1F801C00u + 16u * (uint32_t)v + 12, 2) & 0xFFFF; /* (its envelope) */
+        voices_on += e && !voice_was[v];
+        voices_heard += e != 0;
+        voice_was[v] = e;
+    }
+}
+void plat_vblank(void) {
+    if (count_voices) voices();
+    if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
 void plat_display_ready(const RtDisplay* d) {
     static uint32_t f;
     static uint64_t last, last_other;
@@ -195,6 +237,7 @@ void plat_display_ready(const RtDisplay* d) {
         fflush(stdout);
     }
     if (f >= max_frames) {
+        if (count_voices) printf("VOICES: %u sounds, heard for %llu frames\n", (unsigned)voices_on, (unsigned long long)voices_heard);
 #ifdef RV_COUNT
         FILE* o = fopen("counts.txt", "w"); /* for counts.py */
         for (uint32_t i = 0; i < g_rv_nstretch; i++) {
@@ -204,19 +247,22 @@ void plat_display_ready(const RtDisplay* d) {
         extern RvStretch g_rv_gte[2000];
         extern uint32_t g_rv_ngte;
         for (uint32_t i = 0; i < g_rv_ngte; i++) fprintf(o, "G %x %x\n", (unsigned)g_rv_gte[i].pc, (unsigned)g_rv_gte[i].start);
+#ifndef RV_CHECK
         for (int k = 0; k < 2; k++)
             for (int i = 0; i < 1 << 19; i++) if (g_rv_count[k][i]) fprintf(o, "%c %x %u\n", k ? 'I' : 'X', 0x80000000u + 4 * i, (unsigned)g_rv_count[k][i]);
+#endif
         fclose(o);
+#ifndef RV_CHECK
         extern uint64_t g_rv_in[3], poll_in;
         printf("in: one instruction %.0f M, the interpreter %.0f M, polls (with the interrupts' code) %.0f M\n", (double)g_rv_in[0] / 1e6, (double)g_rv_in[1] / 1e6, (double)poll_in / 1e6);
+#endif
 #endif
         if (vram_file) {
             FILE* o = fopen(vram_file, "wb");
             if (o) { fwrite(g_rt_vram, 2, 1024 * 512, o); fclose(o); }
         }
 #ifdef RV_CHECK
-        extern void rv_checked(void);
-        rv_checked();
+        rv_check_report();
 #endif
         exit(0);
     }
@@ -246,14 +292,15 @@ int main(void) {
     __asm__ volatile("csrw pmpaddr0, %0; csrw pmpaddr1, %1; csrw pmpcfg0, %2" : :
                      "r"(0x80000000u >> 2 | 0x1FFFFFFu), "r"(0x1FFFFFu), "r"(0x9898u));
 #endif
-    static char buf[8192];
-    char* a[300];
+    static char buf[1 << 17];
+    static char* a[4000];
     int n = 0;
     FILE* f = fopen("args.txt", "r");
     if (!f) { printf("no args.txt\n"); return 1; }
-    while (n < 300 && fgets(buf + strlen(buf), (int)(sizeof buf - strlen(buf)), f)) {} /* one argument a line */
+    while (fgets(buf + strlen(buf), (int)(sizeof buf - strlen(buf)), f)) {} /* one argument a line */
     fclose(f);
-    for (char* t = strtok(buf, "\n"); t && n < 300; t = strtok(NULL, "\n")) a[n++] = t;
+    for (char* t = strtok(buf, "\n"); t && n < 4000; t = strtok(NULL, "\n")) a[n++] = t;
+    if (n == 4000 || strlen(buf) + 2 > sizeof buf) { printf("FATAL: too many arguments\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
     rt_set_movies(0);
     for (int i = 2; i < n; i++) {
@@ -291,6 +338,11 @@ int main(void) {
             i += 2;
         }
 #endif
+#ifdef RV_CHECK
+        else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
+        else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
+#endif
+        else if (!strcmp(a[i], "--voices")) count_voices = 1;
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
         else if (!strcmp(a[i], "--env") && nenv < 8) envs[nenv++] = a[++i];
@@ -302,7 +354,7 @@ int main(void) {
         }
         else if (!strcmp(a[i], "--press")) {
             char* c = strchr(a[++i], ':');
-            if (c && npresses < 80) {
+            if (c && npresses < 200) {
                 presses[npresses].frame = (uint32_t)atoi(a[i]);
                 presses[npresses++].buttons = (uint16_t)strtoul(c + 1, NULL, 0);
             }
