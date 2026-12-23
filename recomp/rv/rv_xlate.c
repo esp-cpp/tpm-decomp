@@ -18,7 +18,6 @@
 
 #include "rt_internal.h"
 #include "rt_platform.h"
-#include "rv_config_us.h"
 
 /* ---- RV32 ---- */
 typedef uint16_t jc;
@@ -432,7 +431,8 @@ static int32_t estimate(uint32_t t) {
     if (!s || (s->fl[(t - s->lo) >> 2] & F_DATA)) return dist(U.bad, J.p);
     if (s == sg && t <= cur) return dist(target(t, cur), J.p);
     if (s < sg) return dist(target(t, cur), J.p);
-    return passno == 1 ? 1 << 19 : (int32_t)(target(t, cur) - g_rv_lo) - (int32_t)prev_at;
+    /* (the code is 1.5 times the guest's: a layout close to the last one from the start) */
+    return passno == 1 ? (int32_t)(t - cur) * 3 / 2 : (int32_t)(target(t, cur) - g_rv_lo) - (int32_t)prev_at;
 }
 static void fix(int type, int f3, int a, int b, uint32_t t) {
     if (nfix == fix_most) { J.full = 1; return; }
@@ -477,7 +477,7 @@ static int resolve(void) {
                          f->type == FX_CJ ? d >= -2048 && d < 2048 : f->type == FX_J ? d >= -(1 << 20) && d < 1 << 20 : 1;
         if (!fits) {
             const RvSeg* s = seg_of(f->pc);
-            s->fl[(f->pc - s->lo) >> 2] |= F_FAR;
+            if (passno > 1) s->fl[(f->pc - s->lo) >> 2] |= F_FAR; /* (the first pass only guesses) */
             ok = 0;
             continue;
         }
@@ -576,39 +576,92 @@ static uint32_t live_after(uint32_t pc) {
     return R_ALL;
 }
 static int load_delay(uint32_t pc);
-static int liveness(void) {
-    for (int round = 0; round < 40; round++) {
-        int changed = 0;
-        for (int si = nseg - 1; si >= 0; si--) {
-            const RvSeg* s = &g_rv_seg[si];
-            for (uint32_t pc = s->hi - 4; pc >= s->lo; pc -= 4) {
-                const uint32_t i = (pc - s->lo) >> 2;
-                if (s->fl[i] & F_DATA) continue;
-                uint32_t r, wr, in;
-                const int k = rv_info(s->w[i], &r, &wr);
-                if (k == K_TRAP) in = R_ALL;
-                else if (k == K_OP) {
-                    in = r | (live_in(pc + 4) & ~wr);
-                    if (W_IS_LOAD(s->w[i]) && load_delay(pc)) in |= wr;
-                } else {
-                    uint32_t sr, sw;
-                    if (pc + 4 >= s->hi) in = R_ALL;
-                    else {
-                        rv_info(s->w[i + 1], &sr, &sw);
-                        in = r | sr | (live_after(pc) & ~sw);
-                    }
-                    const int h = hand_of(pc);
-                    if (h >= 0 && (k == K_JAL || k == K_JALR || wr & R_BIT(31))) {
-                        const uint32_t n = hand_ret[h] | live_in(pc + 8);
-                        if (n != hand_ret[h]) { hand_ret[h] = n; changed = 1; }
-                    }
+static uint8_t* lv_done; /* per function (rv_funcs): its registers are final */
+static int lv_open; /* the function depends on ones that are not */
+static void lv_on(uint32_t t) {
+    const int f = rv_function(t);
+    if (f < 0 || !lv_done[f]) lv_open = 1;
+}
+static uint32_t lv_op(uint32_t pc, uint32_t r, uint32_t wr) {
+    return r | (live_in(pc + 4) & ~wr) | (W_IS_LOAD(word_at(pc)) && load_delay(pc) ? wr : 0);
+}
+static int is_slot(const RvSeg* s, uint32_t i) { /* of a transfer, and nothing else leads there */
+    uint32_t r, wr;
+    if (!i || (s->fl[i] & F_LABEL) || (s->fl[i - 1] & F_DATA)) return 0;
+    const int k = rv_info(s->w[i - 1], &r, &wr);
+    return k != K_OP && k != K_TRAP;
+}
+/* once over a function, last instruction first. 0: its registers are as the ones it depends on say */
+static int lv_sweep(int si, uint32_t lo, uint32_t hi) {
+    const RvSeg* s = &g_rv_seg[si];
+    const int h = hand_of(lo);
+    struct { uint32_t i, t, sw; } back[32]; /* its branches backwards: their targets were not up to date */
+    int changed = 0, nback = 0;
+    lv_open = h >= 0;
+    for (uint32_t pc = hi - 4; pc >= lo; pc -= 4) {
+        const uint32_t i = (pc - s->lo) >> 2;
+        if (s->fl[i] & F_DATA) continue;
+        uint32_t r, wr, in;
+        const int k = rv_info(s->w[i], &r, &wr);
+        if (k == K_TRAP) in = R_ALL;
+        else if (k == K_OP) {
+            if (pc + 4 == hi) {
+                if (is_slot(s, i)) continue; /* (liveness() does it last: nothing else depends on it) */
+                lv_on(hi);
+            }
+            in = lv_op(pc, r, wr);
+        } else {
+            uint32_t sr, sw = 0;
+            if (pc + 4 >= s->hi) in = R_ALL;
+            else {
+                rv_info(s->w[i + 1], &sr, &sw);
+                in = r | sr | (live_after(pc) & ~sw);
+            }
+            if (k == K_BRANCH || k == K_J) {
+                const uint32_t t = k == K_J ? W_JT(s->w[i], pc) : W_BT(s->w[i], pc);
+                if (t < lo || t >= hi) lv_on(t);
+                else if (t <= pc) {
+                    if (nback == 32) lv_open = 1;
+                    else { back[nback].i = i; back[nback].t = (t - s->lo) >> 2; back[nback++].sw = sw; }
                 }
-                if (in != lv[si][i]) { lv[si][i] = in; changed = 1; }
+                if (k == K_BRANCH && pc + 8 >= hi) lv_on(pc + 8);
+            }
+            if (h >= 0 && (k == K_JAL || k == K_JALR || wr & R_BIT(31))) {
+                const uint32_t n = hand_ret[h] | live_in(pc + 8);
+                if (n != hand_ret[h]) { hand_ret[h] = n; changed = 1; }
             }
         }
-        if (!changed) return 1;
+        if (in != lv[si][i]) { lv[si][i] = in; changed = 1; }
     }
+    if (lv_open) return changed;
+    for (int b = 0; b < nback; b++)
+        if (lv[si][back[b].t] & ~back[b].sw & ~lv[si][back[b].i]) return 1;
     return 0;
+}
+/* the last function first, each until nothing changes; then the ones that depend on others, again */
+static int liveness(void) {
+    int changed = 1;
+#define EACH_FUNCTION(f, s, hi) \
+    for (int f = RV_FUNCS_N - 1; f >= 0; f--) \
+        for (const RvSeg* s = seg_of(rv_funcs[f]); s; s = NULL) \
+            for (uint32_t hi = f + 1 < RV_FUNCS_N && rv_funcs[f + 1] < s->hi ? rv_funcs[f + 1] : s->hi; hi; hi = 0)
+    for (int round = 0; round < 40 && changed; round++) {
+        changed = 0;
+        EACH_FUNCTION(f, s, hi) {
+            if (lv_done[f]) continue;
+            while (lv_sweep((int)(s - g_rv_seg), rv_funcs[f], hi)) {
+                changed = 1;
+                if (lv_open) break;
+            }
+            lv_done[f] = !lv_open;
+        }
+    }
+    EACH_FUNCTION(f, s, hi) {
+        const uint32_t i = (hi - 4 - s->lo) >> 2;
+        uint32_t r, wr;
+        if (!(s->fl[i] & F_DATA) && rv_info(s->w[i], &r, &wr) == K_OP && is_slot(s, i)) lv[s - g_rv_seg][i] = lv_op(hi - 4, r, wr);
+    }
+    return !changed;
 }
 /* (slot_done: pc is a transfer whose slot has run; what it reads itself counts) */
 static uint32_t live_done(uint32_t pc) {
@@ -1503,31 +1556,28 @@ static void labels(void) {
     for (unsigned h = 0; h < g_rv_nhle; h++) MARK(&g_rv_hle[h].addr, 1, F_LABEL | F_HLE)
 }
 
-#ifndef RV_CODE_BYTES
-#define RV_CODE_BYTES (1408u << 10)
-#endif
+static uint32_t code_id;
+uint32_t rt_code_id(void) { return code_id; }
 int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
-    static uint8_t* mem; /* (kept over a restart: the same addresses) */
     const uint64_t t0 = plat_time_us();
     nseg = overlay ? RV_SEGS : RV_SEGS - 1;
-    uint32_t words = 0;
+    const uint32_t words = RV_WORDS;
+    code_id = 0;
     for (int i = 0; i < RV_SEGS; i++) {
         RvSeg* const s = &g_rv_seg[i];
         s->lo = rv_code[i][0];
         s->hi = i < nseg ? rv_code[i][1] : s->lo;
         s->w = i < 2 ? (const uint32_t*)(g_ram + (s->lo & (RAM_SIZE - 1))) : (const uint32_t*)overlay;
         if (i == 2 && overlay && s->hi > s->lo + overlay_bytes) s->hi = s->lo + overlay_bytes;
-        words += (rv_code[i][1] - rv_code[i][0]) >> 2;
     }
-    if (!mem) mem = rv_code_alloc(RV_CODE_BYTES + 4 * words);
     fix_most = 24000;
     fixes = malloc((size_t)fix_most * sizeof *fixes);
     cold = malloc(COLD_MOST * sizeof *cold);
     uint8_t* const fl = calloc(words, 1);
     int rc = -1;
-    if (mem && fixes && cold && fl) {
-        g_rv_lo = mem;
-        g_rv_hi = mem + RV_CODE_BYTES;
+    if (fixes && cold && fl) {
+        g_rv_lo = g_rv_mem;
+        g_rv_hi = g_rv_mem + RV_CODE_BYTES;
         uint32_t* map = (uint32_t*)g_rv_hi;
         uint8_t* f = fl;
         memset(map, 0, 4 * words);
@@ -1544,6 +1594,8 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
         if (lv_mem) {
             uint32_t* q = lv_mem;
             for (int i = 0; i < RV_SEGS; i++) { lv[i] = q; q += (rv_code[i][1] - rv_code[i][0]) >> 2; }
+            uint8_t done[RV_FUNCS_N] = {0};
+            lv_done = done;
             memset(hand_ret, 0, sizeof hand_ret);
             if (!liveness()) memset(lv_mem, 0xFF, 4 * words);
         }
@@ -1572,7 +1624,9 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
             if (s) s->map[(g_rv_hle[h].addr - s->lo) >> 2] = g_rv_hle[h].thunk;
         }
         const uint32_t used = (uint32_t)((uint8_t*)J.p - g_rv_lo);
-        rv_code_sync(g_rv_lo, used);
+        plat_code_sync(g_rv_lo, used);
+        code_id = 2166136261u;
+        for (uint32_t i = 0; i < used >> 2; i++) code_id = (code_id ^ ((const uint32_t*)g_rv_lo)[i]) * 16777619u;
         RT_LOG("translated: %u KB of code from %u instructions in %d passes, %u ms%s", (unsigned)(used >> 10), (unsigned)words, passno,
                (unsigned)((plat_time_us() - t0) / 1000), rc ? " (FAILED)" : "");
         RT_LOG("accesses: %u checked, %u by the same pointer, %u constant, %u on the stack; %u to the hardware; %u instructions left to the interpreter, %u far jumps, %u to nowhere",

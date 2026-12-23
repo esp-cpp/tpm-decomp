@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "recomp_rt.h"
+#include "rv_config_us.h"
 
 typedef struct {
     uint32_t lo, hi;      /* guest addresses */
@@ -24,9 +25,11 @@ extern void (*g_rv_enter)(const void* host); /* C into the code there, until it 
 
 /* translate (the executable is in g_ram; overlay: FMV.CPE or NULL). 0: done */
 int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes);
-/* the platform's: memory for the code (freed by plat_free), and code written there is to run now */
-void* rv_code_alloc(uint32_t bytes);
-void rv_code_sync(void* code, uint32_t bytes);
+/* where it goes (rv_mem.c): the code (721 KB), then a word for each instruction */
+#ifndef RV_CODE_BYTES
+#define RV_CODE_BYTES (768u << 10)
+#endif
+extern uint8_t g_rv_mem[];
 
 typedef struct {
     uint32_t addr;
@@ -61,6 +64,7 @@ uint32_t rv_io_lb(uint32_t a, uint32_t v), rv_io_lh(uint32_t a, uint32_t v), rv_
 const void* rv_interp(uint32_t pc);      /* on from pc until there is code to go on with: that */
 const void* rv_indirect(uint32_t t, int region); /* a jump to t from code of that region: where to go on */
 uint32_t rv_alu(uint32_t w, uint32_t rs, uint32_t rt); /* an ALU instruction's result */
+int rv_function(uint32_t a); /* its number (in rv_funcs) */
 int rv_same_function(uint32_t a, uint32_t b);
 int rv_in(const uint32_t (*r)[2], int n, uint32_t pc);
 int rv_is_plain(uint32_t pc);

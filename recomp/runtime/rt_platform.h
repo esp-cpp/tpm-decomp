@@ -79,12 +79,20 @@ void plat_sleep_us(uint32_t us);
  * formatted, the first time the game looks), or NULL for an empty port. */
 const char* plat_memcard_path(int port);
 
+#ifdef RT_RV
+/* The game's code was written to these addresses (recomp/rv translates it when
+ * it starts) and is to run now: the caches are the platform's. */
+void plat_code_sync(void* code, uint32_t bytes);
+#endif
+
 /* Called on the game's thread while a pause is requested (rt_pause(1)):
  * block until it is lifted. */
 void plat_pause_wait(void);
 
 /* ---- what the runtime offers the platform ---- */
 
+/* The executable is the one the runtime is for: SLUS_008.84, USA Rev 1. */
+int rt_exe_ok(const uint8_t* exe, uint32_t size);
 /* Load a PS-X EXE into guest RAM and run it. Returns only after
  * rt_request_exit(). */
 void rt_boot(const uint8_t* exe, uint32_t size);
@@ -98,6 +106,10 @@ uint32_t rt_mem_bytes(int* count);
  * that point at them (up to max), whose values the platform keeps across a
  * restore; then rt_snap_restored() marks the caches stale. */
 int rt_snap_preserve(void*** out, int max);
+/* What the state's return addresses point into, besides the program: a
+ * checksum of the code translated in this run (0: none). A state loads only
+ * where it is the same. */
+uint32_t rt_code_id(void);
 void rt_snap_restored(void);
 /* With the game stopped at its checkpoint: once rt_gpu_queue_empty() (the
  * workers drained the GPU queue), rt_snap_dead lists the plat_alloc'd ranges

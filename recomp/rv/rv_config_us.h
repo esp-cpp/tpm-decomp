@@ -6,6 +6,9 @@
 static const uint32_t rv_code[][2] = {{0x80010000, 0x80071590}, {0x800838E4, 0x8008585C}, {0x80160000, 0x80174EB4}};
 #define RV_CODE_N 3
 
+/* its instructions */
+#define RV_WORDS 123119u
+
 /* data between it */
 static const uint32_t rv_data_in_code[][2] = {{0x80057734, 0x80057738}, {0x8005B678, 0x8005B67C}, {0x8005C168, 0x8005D970}, {0x8005F3C4, 0x8005F3D4}};
 #define RV_DATA_IN_CODE_N 4

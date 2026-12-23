@@ -191,9 +191,8 @@ void plat_display_ready(const RtDisplay* d) {
 }
 
 #ifdef RT_RV
-void* rv_code_alloc(uint32_t bytes) { return plat_alloc(bytes); }
 /* (rv.code, rv.map: the code and where each label's is, for dis.py) */
-void rv_code_sync(void* code, uint32_t bytes) {
+void plat_code_sync(void* code, uint32_t bytes) {
     __asm__ volatile("fence.i");
     FILE* f = fopen("rv.code", "wb");
     if (f) { fwrite(code, 1, bytes, f); fclose(f); }
@@ -271,6 +270,7 @@ int main(void) {
     uint8_t* exe = malloc((size_t)size);
     if (fread(exe, 1, (size_t)size, f) != (size_t)size) return 1;
     fclose(f);
+    if (!rt_exe_ok(exe, (uint32_t)size)) { printf("%s: another executable\n", a[0]); return 1; }
     disc = fopen(a[1], "rb");
     if (!disc) { printf("no %s\n", a[1]); return 1; }
     fseek(disc, 0, SEEK_END);

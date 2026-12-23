@@ -97,6 +97,7 @@ def main():
 
     print("/* Made by tools/rv_config.py for SLUS_008.84 (USA Rev 1): addresses only. */\n#pragma once\n#include <stdint.h>\n")
     ranges("rv_code", [c for c in R.CODE], "where the code is")
+    print("/* its instructions */\n#define RV_WORDS %du\n" % (sum(hi - lo for lo, hi in R.CODE) // 4))
     ranges("rv_data_in_code", R.DATA_IN_TEXT, "data between it")
     ranges("rv_plain_sp", PLAIN_SP, "routines with $sp as a data register")
     ranges("rv_hand", hand_written(insns, funcs) + [(b, b + len(d)) for b, d in prog.segments[1:]], "hand-written code, the overlay")

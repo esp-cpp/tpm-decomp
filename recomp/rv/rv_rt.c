@@ -7,7 +7,6 @@
 
 #include "rt_internal.h"
 #include "rt_platform.h"
-#include "rv_config_us.h"
 
 RvPage g_rv_page __attribute__((aligned(4096)));
 RvSeg g_rv_seg[RV_SEGS];
@@ -113,7 +112,8 @@ static int find(const uint32_t* t, int n, uint32_t a) { /* the last one <= a */
     }
     return lo - 1;
 }
-int rv_same_function(uint32_t a, uint32_t b) { return find(rv_funcs, RV_FUNCS_N, a) == find(rv_funcs, RV_FUNCS_N, b); }
+int rv_function(uint32_t a) { return find(rv_funcs, RV_FUNCS_N, a); }
+int rv_same_function(uint32_t a, uint32_t b) { return rv_function(a) == rv_function(b); }
 int rv_flag_live(uint32_t pc) {
     const int k = find(rv_flag_live_at, RV_FLAG_LIVE_AT_N, pc);
     return k >= 0 && rv_flag_live_at[k] == pc;

@@ -426,6 +426,23 @@ uint32_t rt_mem_bytes(int* count) {
     return n;
 }
 
+#ifndef RT_RV
+uint32_t rt_code_id(void) { return 0; }
+#endif
+int rt_exe_ok(const uint8_t* exe, uint32_t size) {
+    uint32_t c = 0xFFFFFFFFu;
+    if (size != 487424) return 0;
+    for (uint32_t i = 0; i < size; i++) { /* CRC-32, four bits at a time */
+        static const uint32_t t[16] = {
+            0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
+            0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C};
+        c ^= exe[i];
+        c = t[c & 15] ^ (c >> 4);
+        c = t[c & 15] ^ (c >> 4);
+    }
+    return ~c == 0xC31803A6u;
+}
+
 void rt_shutdown(void) {
     hw_free();
     plat_free(g_ram);
