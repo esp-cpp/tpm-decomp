@@ -75,18 +75,16 @@ tools/psyq_match.py disks/us/SLUS_008.84 /tmp/sigs --union --symbols config/symb
 
 ## Decompiling a function
 
-1. pick an `INCLUDE_ASM` line in `src/*.c`; its asm is in
-   `asm/us/nonmatchings/<file>/<func>.s`, and `tools/show.py <func>` shows it
-   as pseudo-C, short enough to read a whole subsystem at once;
-2. replace it with C. What several functions share is in `include/`
-   (`game.h`: the level, actors' skeletons, animation, drawing; `snd.h`);
-3. `make`: it must still print `OK`. `tools/fdiff.py <func>` shows the built
-   function against the original, instruction by instruction.
-4. if it will not match after reasonable effort, keep the C anyway, guarded:
-   `#ifndef NON_MATCHING` / `INCLUDE_ASM(...)` / `#else` / C / `#endif`.
-   The port builds with `NON_MATCHING`; correct C is what it needs.
-5. have it run: `recomp/native.us.txt`, and check it against the original on
-   live data ([recomp/README.md](recomp/README.md)).
+1. pick an `INCLUDE_ASM` line in `src/*.c`; `tools/show.py <func>` shows it as
+   pseudo-C, short enough to read a whole subsystem at once (the asm is in
+   `asm/us/nonmatchings/<file>/<func>.s`);
+2. write the C. [docs/DECOMPILING.md](docs/DECOMPILING.md) is how, for one
+   function or a file of them, and how it is checked against the original;
+3. `make` must still print `OK`. `tools/fdiff.py <func>` shows the built
+   function against the original, instruction by instruction. If it does not
+   match, the C stays guarded: `#ifndef NON_MATCHING` / `INCLUDE_ASM(...)` /
+   `#else` / C / `#endif` (`tools/put.py` does that). The port builds with
+   `NON_MATCHING`; correct C is what it needs.
 
 Renaming a function: add it to `config/symbols.us.txt`, rename its
 `INCLUDE_ASM` line in `src/`, then `rm -rf asm && make setup` (splat files
@@ -104,6 +102,7 @@ the asm of functions it does not see in an `INCLUDE_ASM` under
 | `tools/setup_toolchain.sh` | fetch / build the toolchain |
 | `tools/fdiff.py` | one function of the build against the original, instruction by instruction |
 | `tools/show.py` | a function of the original as compact pseudo-C, to read |
+| `tools/put.py` | decompiled functions into their places in `src/` |
 | `tools/recomp.py` | the static recompiler (see [recomp/](recomp/README.md)) |
 | `tools/rv_config.py` | the addresses the RISC-V translator needs (`recomp/rv/rv_config_us.h`) |
 | `tools/rv_syms.py` | the game's names for decompiled C that runs with it (`recomp/rv/rv_syms_us.S`) |

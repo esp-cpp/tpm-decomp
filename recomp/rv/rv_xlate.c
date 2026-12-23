@@ -1418,6 +1418,9 @@ static void stretch(uint32_t pc) {
 #endif
 static void pass(void) {
 #ifdef RV_COUNT
+#ifdef RV_CHECK /* (bench/check.c: a trial may write to it) */
+    if (!g_rv_stretch) g_rv_stretch = memset(aligned_alloc(0x200000, 0x200000), 0, 0x200000);
+#endif
     if (!g_rv_stretch) g_rv_stretch = calloc(60000, sizeof *g_rv_stretch);
     g_rv_nstretch = g_rv_ngte = 0;
 #endif

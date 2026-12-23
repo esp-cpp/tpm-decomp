@@ -2,6 +2,9 @@
 """A function of the original executable as compact pseudo-C: something to read while writing the real C in src/.
 
     tools/show.py 80037E0C [more addresses or names...]      (disks/us/SLUS_008.84)
+    tools/show.py --asm 80037E0C ...      the instructions, five to a line
+    tools/show.py @src/anim.c             those of a file that are not decompiled yet (--all: all of them)
+    tools/show.py --who 8002FE68 ...      who calls it
 
 Expressions are folded, delay slots are in their place, what saves registers is left out, and forward branches and loops
 are nested where they nest. p->h1E is the s16 at p + 0x1E (w: s32, hu: u16, b: s8, bu: u8), D_xxxxxxxx.w8 the s32 at
@@ -840,8 +843,52 @@ class Fn:
         flush()
 
 
+def dis(a):
+    w = word(a)
+    op, s, t, d, sa, f, im = w >> 26, R[w >> 21 & 31], R[w >> 16 & 31], R[w >> 11 & 31], w >> 6 & 31, w & 63, w & 0xFFFF
+    si, bt = s16(im), "%05X" % ((a + 4 + s16(im) * 4) & 0xFFFFF)
+    if not w: return "nop"
+    if op == 0:
+        if f in (0, 2, 3): return "%s %s,%s,%d" % ({0: "sll", 2: "srl", 3: "sra"}[f], d, t, sa)
+        if f == 8: return "jr " + s
+        if f == 9: return "jalr " + s
+        if f in (4, 6, 7): return "%s %s,%s,%s" % ({4: "sllv", 6: "srlv", 7: "srav"}[f], d, t, s)
+        if f in (12, 13): return ("syscall", "break")[f - 12]
+        if 16 <= f < 20: return ("mfhi ", "mthi ", "mflo ", "mtlo ")[f - 16] + (s if f & 1 else d)
+        if 24 <= f < 28: return "%s %s,%s" % (("mult", "multu", "div", "divu")[f - 24], s, t)
+        n = {32: "add", 33: "addu", 34: "sub", 35: "subu", 36: "and", 37: "or", 38: "xor", 39: "nor", 42: "slt", 43: "sltu"}
+        return "%s %s,%s,%s" % (n.get(f, "special%d" % f), d, s, t)
+    if op == 1: return "%s %s,%s" % ("bgez" if w >> 16 & 1 else "bltz", s, bt)
+    if op in (2, 3): return "%s %s" % (("j", "jal")[op - 2], ("%05X" % ((w & 0x3FFFFFF) << 2 & 0xFFFFF)) if op == 2 else name(0x80000000 | (w & 0x3FFFFFF) << 2))
+    if op in (4, 5): return "%s %s,%s,%s" % (("beq", "bne")[op - 4], s, t, bt)
+    if op in (6, 7): return "%s %s,%s" % (("blez", "bgtz")[op - 6], s, bt)
+    if op == 15: return "lui %s,%#x" % (t, im)
+    if op < 16: return "%s %s,%s,%s" % (("addi", "addiu", "slti", "sltiu", "andi", "ori", "xori")[op - 8], t, s, si if op < 12 else hex(im))
+    if op == 18: return "gte %07x" % (w & 0x1FFFFFF) if w >> 25 & 1 else "%s %s,%d" % ({0: "mfc2", 2: "cfc2", 4: "mtc2", 6: "ctc2"}.get(w >> 21 & 31, "cop2"), t, w >> 11 & 31)
+    n = {32: "lb", 33: "lh", 34: "lwl", 35: "lw", 36: "lbu", 37: "lhu", 38: "lwr", 40: "sb", 41: "sh", 42: "swl", 43: "sw", 46: "swr", 50: "lwc2", 58: "swc2"}
+    return "%s %s,%#x(%s)" % (n.get(op, "op%d" % op), t, si, s)
+
+
 if __name__ == "__main__":
     back = {v: k for k, v in SYM.items()}
     sys.setrecursionlimit(10000)
-    for q in sys.argv[1:]:
-        fn(back[q] if q in back else int(q.replace("func_", ""), 16)).text()
+    args = sys.argv[1:]
+    opts = [x for x in args if x.startswith("--")]
+    todo = []
+    for q in args:
+        if q[0] == "@":
+            text = open(os.path.join(ROOT, q[1:])).read()
+            for m in re.finditer(r'(#ifndef NON_MATCHING\n)?INCLUDE_ASM\("[^"]*", (\w+)\)', text):
+                if not m[1] or "--all" in opts: todo.append(m[2])
+        elif not q.startswith("--"): todo.append(q)
+    for q in todo:
+        a = back[q] if q in back else int(q.replace("func_", ""), 16)
+        if "--who" in opts:
+            who = sorted({name(FUNCS[max(0, sum(1 for x in FUNCS if x <= p) - 1)]) for p in SITES.get(a, ())})
+            print("%s: %s" % (name(a), " ".join(who) or "nobody directly (a pointer, or never)"))
+        elif "--asm" in opts:
+            f = fn(a)
+            print("%s" % name(a))
+            L = ["%05X %s" % (x & 0xFFFFF, dis(x)) for x in range(a, f.e, 4)]
+            for k in range(0, len(L), 5): print(" | ".join(x.ljust(26) for x in L[k:k + 5]).rstrip())
+        else: fn(a).text()

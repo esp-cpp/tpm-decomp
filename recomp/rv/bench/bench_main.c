@@ -59,12 +59,38 @@ static void io_log(char k, uint32_t a, uint32_t v, int size) {
         fprintf(io, "%c%d %08x %08x now %llu budget %d\n", k, size, (unsigned)a, (unsigned)v, (unsigned long long)g_now, (int)g_cpu.budget);
     if (io && io_at == io_from + io_n) { fclose(io); io = NULL; }
 }
+#ifdef RV_CHECK
+extern int g_rv_trials, g_rv_nonly;
+extern uint32_t g_rv_only[256];
+extern void rv_check_report(void);
+#else
+#define rv_trial_end(why) ((void)0)
+volatile int g_rv_trial; /* (crt0.S) */
+void rv_trial_trap(uint32_t cause, uint32_t why, uint32_t v) {}
+#endif
+#ifdef RV_CHECK
+extern uint32_t g_rt_rand_page[1024];
+#define g_io_writes (g_rt_rand_page + 1) /* how many, which (check.c; a trial can write there); [3]: a trial's number */
+#define SPU(a) (((a) & 0x1FFFFFFF) - 0x1F801C00u < 0x280u) /* (in a trial it takes everything) */
+#else
+static uint32_t g_rt_rand_page[4], g_io_writes[2];
+#define SPU(a) 0
+#endif
 uint32_t __wrap_mem_read_slow(uint32_t a, int size) {
+    if (g_rv_trial && SPU(a)) { /* (nothing, or numbers: the same for both) */
+        const uint32_t h = ((a * 16777619u) ^ g_rt_rand_page[3]) * 2654435761u;
+        return g_rt_rand_page[3] & 1 ? (h >> 16) & 0x7FFF : 0;
+    }
+    rv_trial_end(3);
     const uint32_t v = __real_mem_read_slow(a, size);
     io_log('R', a, v, size);
     return v;
 }
 void __wrap_mem_write_slow(uint32_t a, uint32_t v, int size) {
+    if (!SPU(a)) rv_trial_end(3);
+    g_io_writes[0]++;
+    g_io_writes[1] = (((g_io_writes[1] ^ (a & 0x1FFFFFFF)) * 16777619u) ^ v) * 16777619u;
+    if (g_rv_trial) return;
     io_log('W', a, v, size);
     __real_mem_write_slow(a, v, size);
 }
@@ -100,6 +126,7 @@ static uint64_t ram_from, ram_to;
 void __real_rt_poll(void);
 uint64_t poll_in; /* the instructions in it, interrupts' code included */
 void __wrap_rt_poll(void) {
+    rv_trial_end(2);
 #ifdef RV_COUNT
     const uint64_t i0 = instret() - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd);
 #endif
@@ -204,19 +231,22 @@ void plat_display_ready(const RtDisplay* d) {
         extern RvStretch g_rv_gte[2000];
         extern uint32_t g_rv_ngte;
         for (uint32_t i = 0; i < g_rv_ngte; i++) fprintf(o, "G %x %x\n", (unsigned)g_rv_gte[i].pc, (unsigned)g_rv_gte[i].start);
+#ifndef RV_CHECK
         for (int k = 0; k < 2; k++)
             for (int i = 0; i < 1 << 19; i++) if (g_rv_count[k][i]) fprintf(o, "%c %x %u\n", k ? 'I' : 'X', 0x80000000u + 4 * i, (unsigned)g_rv_count[k][i]);
+#endif
         fclose(o);
+#ifndef RV_CHECK
         extern uint64_t g_rv_in[3], poll_in;
         printf("in: one instruction %.0f M, the interpreter %.0f M, polls (with the interrupts' code) %.0f M\n", (double)g_rv_in[0] / 1e6, (double)g_rv_in[1] / 1e6, (double)poll_in / 1e6);
+#endif
 #endif
         if (vram_file) {
             FILE* o = fopen(vram_file, "wb");
             if (o) { fwrite(g_rt_vram, 2, 1024 * 512, o); fclose(o); }
         }
 #ifdef RV_CHECK
-        extern void rv_checked(void);
-        rv_checked();
+        rv_check_report();
 #endif
         exit(0);
     }
@@ -290,6 +320,10 @@ int main(void) {
             g_rv_interp_range[1] = strtoul(a[i + 2], NULL, 16);
             i += 2;
         }
+#endif
+#ifdef RV_CHECK
+        else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
+        else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 256) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);

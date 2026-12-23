@@ -141,16 +141,12 @@ for them, since its pointers are the host's.
   (`include/include_asm.h`). Not the hand-written code's functions, which have
   tables between them; C calls those by name only.
 
-To add one: write it in `src/`, add its line, run `rv/names.sh`, and then
-`rv/bench/check.sh` (both want `DISC`): the game runs on QEMU, in all its
-levels, and each call of a decompiled function runs the C and the original
-from the same memory and compares what they leave and return.
-`rv/bench/cover.py` tells which functions run in those cases, and how much of
-each: 592 of 860 do, and not every branch of them. What does not run there is
-only as right as it was read.
-
-What a comparison shows that is no mistake: an uninitialised part of a
-structure on the stack (`func_8002FA44`).
+How to add one, and how it is checked against the original:
+[docs/DECOMPILING.md](../docs/DECOMPILING.md). `rv/bench/check.sh` runs the
+game on QEMU, in all its levels: each call of a decompiled function is run in
+C and as the original from the same memory (`bench/check.c`), and again in
+trials with other values, in the CPU's user mode with only the game's memory
+to write to. It tells which blocks of the original were never compared.
 
 ## The runtime (`runtime/`)
 
