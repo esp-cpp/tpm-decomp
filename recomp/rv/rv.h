@@ -61,7 +61,10 @@ int rv_trial_lib(uint32_t a);
     X(8006189C, "v") X(80061934, "v") X(80061AB8, "svvv") X(80061B48, "sv") /* SetDispMask, DrawSync, ClearImage, LoadImage */ \
     X(80061C60, "vv") X(80061D68, "v") X(80061DD8, "v") X(80061E98, "v") /* ClearOTagR, DrawOTag, PutDrawEnv, PutDispEnv */ \
     X(80061BA8, "svv") X(80064060, "vvvv") X(80064410, "") /* MoveImage, DsRead, DsReadSync */ \
-    X(80065128, "v") X(80065158, "v") X(80065698, "vv") X(800669E4, "v") /* SpuSetTransferMode, SpuSetTransferStartAddr, SpuWrite, SpuIsTransferCompleted */
+    X(80065128, "v") X(80065158, "v") X(80065698, "vv") X(800669E4, "v") /* SpuSetTransferMode, SpuSetTransferStartAddr, SpuWrite, SpuIsTransferCompleted */ \
+    X(80060ADC, "") X(80060F58, "") X(8006104C, "") X(800616CC, "v") X(80061840, "v") /* PadStopCom, ResetCallback, StopCallback, ResetGraph, SetGraphDebug */ \
+    X(8006457C, "v") X(80067DA8, "v") X(800672B8, "") X(80067174, "") X(80067DF4, "vvv") /* CdMix, DsReadyCallback, DsClose, DsInit, DsControl */ \
+    X(80067E7C, "") X(80067F14, "") X(80067F34, "") X(800667F4, "v") /* InitGeom, SpuInit, SpuQuit, SpuSetIRQ */
 #endif
 extern const unsigned g_rv_nhle;
 /* C calls the game's functions at their addresses in guest RAM, the ones its pointers have too: once everything is
@@ -123,7 +126,10 @@ uint32_t rv_alu(uint32_t w, uint32_t rs, uint32_t rt); /* an ALU instruction's r
     X(8006189C, "v") X(80061934, "v") X(80061AB8, "svvv") X(80061B48, "sv") /* SetDispMask, DrawSync, ClearImage, LoadImage */ \
     X(80061C60, "vv") X(80061D68, "v") X(80061DD8, "v") X(80061E98, "v") /* ClearOTagR, DrawOTag, PutDrawEnv, PutDispEnv */ \
     X(80061BA8, "svv") X(80064060, "vvvv") X(80064410, "") /* MoveImage, DsRead, DsReadSync */ \
-    X(80065128, "v") X(80065158, "v") X(80065698, "vv") X(800669E4, "v") /* SpuSetTransferMode, SpuSetTransferStartAddr, SpuWrite, SpuIsTransferCompleted */
+    X(80065128, "v") X(80065158, "v") X(80065698, "vv") X(800669E4, "v") /* SpuSetTransferMode, SpuSetTransferStartAddr, SpuWrite, SpuIsTransferCompleted */ \
+    X(80060ADC, "") X(80060F58, "") X(8006104C, "") X(800616CC, "v") X(80061840, "v") /* PadStopCom, ResetCallback, StopCallback, ResetGraph, SetGraphDebug */ \
+    X(8006457C, "v") X(80067DA8, "v") X(800672B8, "") X(80067174, "") X(80067DF4, "vvv") /* CdMix, DsReadyCallback, DsClose, DsInit, DsControl */ \
+    X(80067E7C, "") X(80067F14, "") X(80067F34, "") X(800667F4, "v") /* InitGeom, SpuInit, SpuQuit, SpuSetIRQ */
 
 int rv_function(uint32_t a); /* its number (in rv_funcs) */
 int rv_same_function(uint32_t a, uint32_t b);
