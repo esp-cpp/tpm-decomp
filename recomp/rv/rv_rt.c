@@ -224,18 +224,17 @@ void f_80161D08(void) { rt_dispatch(0x80161D08u); }
  * from here. (Not the hand-written code's: that keeps tables between its functions, and reads them) */
 #define RV_STAMP0 0x00000317u
 #define RV_STAMP1 0x00030367u
-static uint32_t (*stamped)[2]; /* by its number in rv_funcs; 0 0: not stamped */
+static uint32_t stamped[RV_FUNCS_N][2]; /* by its number in rv_funcs; 0 0: not stamped. (Not on the heap: a save state has
+                                           * the statics, and is loaded where a heap may be another one) */
 uint32_t rv_word(uint32_t pc) {
     const uint32_t w = *(const uint32_t*)(g_ram + (pc & (RAM_SIZE - 1)));
-    if (((w & 0xFFF) == RV_STAMP0 || (w & 0xFFFFF) == RV_STAMP1) && stamped && pc < rv_code[1][1]) {
+    if (((w & 0xFFF) == RV_STAMP0 || (w & 0xFFFFF) == RV_STAMP1) && pc < rv_code[1][1]) {
         const int f = rv_function(pc);
         if (pc - rv_funcs[f] < 8 && stamped[f][0]) return stamped[f][(pc - rv_funcs[f]) >> 2];
     }
     return w;
 }
 static void rv_stamp(void) {
-    if (!stamped) stamped = calloc(RV_FUNCS_N, sizeof *stamped);
-    if (!stamped) rt_fatal("no memory");
     for (int f = 0; f < RV_FUNCS_N; f++) {
         const uint32_t a = rv_funcs[f];
         uint32_t* const p = (uint32_t*)(g_ram + (a & (RAM_SIZE - 1)));

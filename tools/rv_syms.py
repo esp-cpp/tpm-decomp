@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+# The game has these too, but a name is one for the whole program: they are the host's C library's, which does the same
+# (GCC calls memcpy and memset itself, for structures)
+HOST = {"memcpy", "memset", "memmove", "memcmp", "strcmp", "strncmp", "strcpy", "strncpy", "strcat", "strlen", "sprintf"}
 
 
 def main():
@@ -83,12 +86,13 @@ g_ram:
     for n in sorted(need):
         m = re.match(r"(?:D|func)_([0-9A-F]{8})$", n)
         a = int(m[1], 16) if m else syms.get(n)
-        if n in ("g_ram", "g_rv_page"):
+        if n in ("g_ram", "g_rv_page") or n in HOST:
             continue
         if a is None:
             print("rv_syms.py: %s? (not of the game: left to the linker)" % n, file=sys.stderr)
             continue
-        is_hand = any(x <= a < y for x, y in hand) and (a in funcs or n.startswith("func_"))
+        # (a variable between two of them can have an address that is listed as a function's: D_80059AC4)
+        is_hand = any(x <= a < y for x, y in hand) and (a in funcs or n.startswith("func_")) and not n.startswith("D_")
         if lo <= a < hi and a not in funcs and not is_hand and not n.startswith("D_"):
             sys.exit("rv_syms.py: %s is no function's start" % n)
         print("%s %s, 0x%X" % ("HAND" if is_hand else "VAR", n, a & 0x1FFFFF))
