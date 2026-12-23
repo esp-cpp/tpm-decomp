@@ -27,7 +27,7 @@ static const int8_t HM[32] = {
     /* zero at v0 v1 */ 0, -1, 10, 11, /* a0-a3 */ 12, 13, 16, 17, /* t0-t7 */ 7, 28, 29, 30, 31, -1, -1, -1,
     /* s0-s7 */ 18, 19, 20, 21, 22, 23, 24, 25, /* t8 t9 k0 k1 */ -1, -1, -1, -1, /* gp sp fp ra */ -1, -1, -1, 1,
 };
-static struct { jc *p, *end; int full; } J;
+static struct { jc *p, *end; int full, t1; /* the guest register that is in x6 too, or -1 */ } J;
 
 static uint32_t rvc(uint32_t i) { /* the 2-byte form of an instruction, 0 without one */
     const uint32_t rd = i >> 7 & 31, f3 = i >> 12 & 7, a = i >> 15 & 31, b = i >> 20 & 31, f7 = i >> 25;
@@ -84,6 +84,7 @@ static uint32_t rvc(uint32_t i) { /* the 2-byte form of an instruction, 0 withou
 }
 static void put(jc* at, uint32_t ins) { at[0] = (jc)ins; at[1] = (jc)(ins >> 16); }
 static void E4(uint32_t ins) {
+    if ((ins >> 7 & 31) == T1 && (ins & 0x7F) != 0x23 && (ins & 0x7F) != 0x63) J.t1 = -1;
     if (J.end - J.p < 2) { J.full = 1; return; }
     put(J.p, ins);
     J.p += 2;
@@ -91,6 +92,7 @@ static void E4(uint32_t ins) {
 static void E(uint32_t ins) {
     const uint32_t c = rvc(ins);
     if (!c) { E4(ins); return; }
+    if ((ins >> 7 & 31) == T1 && (ins & 0x7F) != 0x23) J.t1 = -1;
     if (J.end - J.p < 2) { J.full = 1; return; }
     *J.p++ = (jc)c;
 }
@@ -143,13 +145,18 @@ static void li(int d, uint32_t v) {
     LUI(d, HI20(v));
     if (LO12(v)) ADDI(d, d, LO12(v));
 }
-static void jal_to(int d, const void* t) { E4(jt(d, dist(t, J.p))); }
+static void jal_to(int d, const void* t) { E4(jt(d, dist(t, J.p))); J.t1 = -1; }
 
 /* ---- the shared stubs ---- */
 static struct {
-    jc *save, *load, *cexec, *poll, *ind, *hle, *gte, *xlat[2], *interp, *bad;
+    jc *save, *load, *cexec, *poll, *ind, *hle, *gte[2][40], *xlat[2], *interp, *bad;
     void* exit;
 } U;
+static const struct { uint32_t w; void (*fn)(void), (*nf)(void); } gte_words[] = {
+#define GW(w) {0x##w, rt_gte_w_##w, rt_gte_n_##w},
+    RT_GTE_WORDS(GW)
+};
+_Static_assert(sizeof gte_words / sizeof gte_words[0] <= 40, "U.gte");
 static uint32_t ram_d; /* host address of guest RAM - 0x80000000 */
 #define SCR_D ((uint32_t)(uintptr_t)g_scratch - 0x1F800000u)
 #define R_OFF(r) (4 * (r))
@@ -246,15 +253,14 @@ static void stubs(void) {
     LW_(XRA, 12, HSP); /* (it may have called the game, with another $ra) */
     ADDI(HSP, HSP, 16);
     JALR(X0, XRA, 0);
-    /* a GTE command (x6: its function, no arguments): the registers C may change */
-    static const uint8_t caller[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31};
-    U.gte = J.p;
-    frame(1);
-    for (unsigned k = 0; k < sizeof caller; k++) SW_(HM[caller[k]], R_OFF(caller[k]), BZ);
-    JALR(XRA, T1, 0);
-    for (unsigned k = 0; k < sizeof caller; k++) LW_(HM[caller[k]], R_OFF(caller[k]), BZ);
-    frame(0);
-    JALR(X0, X5, 0);
+    /* the GTE commands' functions (link $ra; the caller keeps the registers C may change) */
+    for (unsigned k = 0; k < sizeof gte_words / sizeof gte_words[0]; k++)
+        for (int nf = 0; nf < 2; nf++) {
+            const uint32_t fn = CODE_FN(nf ? gte_words[k].nf : gte_words[k].fn);
+            U.gte[nf][k] = J.p;
+            LUI(X5, HI20(fn));
+            JALR(X0, X5, LO12(fn));
+        }
     /* a pointer (x6) that is not to KSEG0: its host address into C0 or C1; back to x5 (there a jump back, then the
      * access's guest address for the interpreter) */
     for (int k = 0; k < 2; k++) {
@@ -482,37 +488,90 @@ static int hl_read_(uint32_t pc, int depth, int slot_done) {
     return need | open;
 }
 static int hl_read(uint32_t pc, int slot_done) { return hl_read_(pc, 3, slot_done); }
-/* is register r's value there still read, from pc on? (yes when in doubt) */
-static int live(int r, uint32_t pc, int depth, int slot_done) {
-    for (int n = 0; n < 40; n++, pc += 4) {
-        const uint32_t w = word_at(pc);
-        uint32_t rd, wr, rd2, wr2;
-        const int k = rv_info(w, &rd, &wr);
-        if (rd >> r & 1) return 1;
-        if (k == K_OP) {
-            if (wr >> r & 1) return 0;
-            continue;
-        }
-        if (k == K_TRAP) return 1;
-        if (!n && slot_done) rd2 = wr2 = 0;
-        else rv_info(word_at(pc + 4), &rd2, &wr2);
-        if (rd2 >> r & 1) return 1;
-        if ((wr | wr2) >> r & 1) return 0;
-        if (k == K_BRANCH || k == K_J) {
-            if (!depth) return 1;
-            if (live(r, k == K_J ? W_JT(w, pc) : W_BT(w, pc), depth - 1, 0)) return 1;
-            if (k == K_J || (W_OP(w) == 4 && W_RS(w) == W_RT(w))) return 0;
-            pc += 4;
-            continue;
-        }
-        if (hand || (k == K_JR && W_RS(w) != 31)) return 1;
-        /* the C calling convention: a call reads a0-a3, a return gives v0 v1; $at t0-t9 pass nothing */
-        if (r == 1 || (r >= 8 && r < 16) || r == 24 || r == 25) return 0;
-        if (k == K_JR) return !(r >= 4 && r < 8);
-        return !(r == 2 || r == 3);
-    }
-    return 1;
+/* Which registers' values may still be read, before each instruction (bits): a flow over all the code, backwards until
+ * nothing changes. Compiler-made code follows the C calling convention; in hand-written code a return leads to every
+ * return point of its calls. */
+#define R_BIT(r) (1u << (r))
+#define R_ARGS (R_BIT(4) | R_BIT(5) | R_BIT(6) | R_BIT(7))
+#define R_KEPT (0x00FF0000u | R_BIT(26) | R_BIT(27) | R_BIT(28) | R_BIT(29) | R_BIT(30))
+#define R_ALL (~1u)
+static uint32_t* lv_mem;
+static uint32_t* lv[RV_SEGS];
+static uint32_t hand_ret[RV_HAND_N];
+static uint32_t live_in(uint32_t pc) {
+    const RvSeg* s = seg_of(pc);
+    return s && !(s->fl[(pc - s->lo) >> 2] & F_DATA) ? lv[s - g_rv_seg][(pc - s->lo) >> 2] : R_ALL;
 }
+static int hand_of(uint32_t pc) {
+    for (int i = 0; i < RV_HAND_N; i++) if (pc >= rv_hand[i][0] && pc < rv_hand[i][1]) return i;
+    return -1;
+}
+/* after the transfer at pc and its slot */
+static uint32_t live_after(uint32_t pc) {
+    const uint32_t w = word_at(pc);
+    uint32_t r, wr;
+    const int k = rv_info(w, &r, &wr), h = hand_of(pc);
+    switch (k) {
+    case K_BRANCH: {
+        const uint32_t t = live_in(W_BT(w, pc)), n = live_in(pc + 8);
+        if (wr) return h >= 0 ? (t | n) & ~R_BIT(31) : R_ALL;
+        return (W_OP(w) == 4 && W_RS(w) == W_RT(w)) ? t : t | n;
+    }
+    case K_J: return live_in(W_JT(w, pc));
+    case K_JAL:
+        if (h >= 0) return (live_in(W_JT(w, pc)) | live_in(pc + 8)) & ~R_BIT(31);
+        return R_ARGS | R_KEPT;
+    case K_JALR: return h >= 0 ? R_ALL : R_ARGS | R_KEPT;
+    case K_JR:
+        if (W_RS(w) != 31) return R_ALL;
+        return (h >= 0 ? hand_ret[h] : 0) | R_KEPT | R_BIT(2) | R_BIT(3) | R_BIT(31);
+    }
+    return R_ALL;
+}
+static int load_delay(uint32_t pc);
+static int liveness(void) {
+    for (int round = 0; round < 40; round++) {
+        int changed = 0;
+        for (int si = nseg - 1; si >= 0; si--) {
+            const RvSeg* s = &g_rv_seg[si];
+            for (uint32_t pc = s->hi - 4; pc >= s->lo; pc -= 4) {
+                const uint32_t i = (pc - s->lo) >> 2;
+                if (s->fl[i] & F_DATA) continue;
+                uint32_t r, wr, in;
+                const int k = rv_info(s->w[i], &r, &wr);
+                if (k == K_TRAP) in = R_ALL;
+                else if (k == K_OP) {
+                    in = r | (live_in(pc + 4) & ~wr);
+                    if (W_IS_LOAD(s->w[i]) && load_delay(pc)) in |= wr;
+                } else {
+                    uint32_t sr, sw;
+                    if (pc + 4 >= s->hi) in = R_ALL;
+                    else {
+                        rv_info(s->w[i + 1], &sr, &sw);
+                        in = r | sr | (live_after(pc) & ~sw);
+                    }
+                    const int h = hand_of(pc);
+                    if (h >= 0 && (k == K_JAL || k == K_JALR || wr & R_BIT(31))) {
+                        const uint32_t n = hand_ret[h] | live_in(pc + 8);
+                        if (n != hand_ret[h]) { hand_ret[h] = n; changed = 1; }
+                    }
+                }
+                if (in != lv[si][i]) { lv[si][i] = in; changed = 1; }
+            }
+        }
+        if (!changed) return 1;
+    }
+    return 0;
+}
+/* (slot_done: pc is a transfer whose slot has run; what it reads itself counts) */
+static uint32_t live_done(uint32_t pc) {
+    uint32_t r, wr;
+    rv_info(word_at(pc), &r, &wr);
+    return live_after(pc) | r;
+}
+static int live(int r, uint32_t pc, int slot_done) { return (slot_done ? live_done(pc) : live_in(pc)) >> r & 1; }
+static int slack; /* (nothing is certain: everything counts as read) */
+static uint32_t out; /* the registers read after the instruction being translated */
 
 /* ---- registers ---- */
 static int off_of(int r) { return r == 29 ? XSP_OFF : R_OFF(r); }
@@ -528,7 +587,9 @@ static int use(int r, int tmp) { /* the host register with guest register r (tmp
     if (HM[r] > 0) { if (S.pend >> r & 1) mat(r); return HM[r]; }
     if (S.pend >> r & 1) { li(tmp, S.val[r]); return tmp; }
     if (r == 29 && !plain) { SUB(tmp, SPH, DR); return tmp; }
+    if (J.t1 == r) return T1;
     LW_(tmp, off_of(r), BZ);
+    if (tmp == T1) J.t1 = r;
     return tmp;
 }
 static int dst(int r) { return HM[r] > 0 ? HM[r] : T1; }
@@ -537,13 +598,18 @@ static void forget(int r) {
     S.known &= m;
     S.pend &= m;
     S.alias &= m;
+    if (J.t1 == r) J.t1 = -1;
     if (r == 29) S.alias = 0;
     for (int k = 0; k < 2; k++) if (S.ck[k] == r) S.ck[k] = -1;
 }
 static void done(int r, int h) { /* r := h (dst's, or another) */
     if (r == 29 && !plain) ADD(SPH, h, DR);
-    else if (HM[r] <= 0) SW_(h, off_of(r), BZ);
-    else if (HM[r] != h) MV(HM[r], h);
+    else if (HM[r] <= 0) {
+        if (out >> r & 1) SW_(h, off_of(r), BZ);
+        forget(r);
+        if (h == T1) J.t1 = r;
+        return;
+    } else if (HM[r] != h) MV(HM[r], h);
     forget(r);
 }
 static void hl_op(int hi, int d, int a, int b) {
@@ -573,7 +639,7 @@ static void setk(int r, uint32_t v) {
 static void finish(uint32_t pc, int slot_done) { /* everything the code from pc on may read to its place */
     for (uint32_t m = S.pend; m; m &= m - 1) {
         const int r = __builtin_ctz(m);
-        if (live(r, pc, 3, slot_done)) mat(r);
+        if (live(r, pc, slot_done)) mat(r);
         else S.known &= ~(1u << r);
     }
     S.pend = 0;
@@ -582,6 +648,7 @@ static void finish(uint32_t pc, int slot_done) { /* everything the code from pc 
 static void reset(void) {
     const uint8_t lock = S.lock;
     S.known = S.pend = S.alias = 0;
+    J.t1 = -1;
     S.ck[0] = S.ck[1] = -1;
     S.hl = 0;
     S.lock = lock;
@@ -616,6 +683,7 @@ static void cold_flush(int over) {
         EH(c->pc & 0xFFFF);
         EH(c->pc >> 16);
     }
+    J.t1 = -1;
     S = keep;
     plain = plain_;
     hand = hand_;
@@ -702,6 +770,7 @@ static int place(uint32_t pc, int rs, int32_t imm, int* off) {
                     ADD(c, h, DR);
                 }
                 q->resume = J.p;
+                J.t1 = -1; /* (the stub takes x6) */
             }
             S.ck[k] = (int8_t)rs;
         }
@@ -780,10 +849,6 @@ static int gte_store(int v, int ctl, int n) {
     }
     return 0;
 }
-static const struct { uint32_t w; void (*fn)(void), (*nf)(void); } gte_words[] = {
-#define GW(w) {0x##w, rt_gte_w_##w, rt_gte_n_##w},
-    RT_GTE_WORDS(GW)
-};
 
 /* ---- one instruction ---- */
 static void move(int d, int s) {
@@ -882,6 +947,9 @@ static void alu(uint32_t w) {
  * into its register by the caller (the load delay) */
 static void plain_op(uint32_t pc, int hold) {
     const uint32_t w = word_at(pc);
+    out = pc == cur ? live_in(pc + 4) : live_done(cur); /* (the slot of cur) */
+    if (S.hl) out |= R_BIT(S.hrs) | R_BIT(S.hrt); /* (read when HI, LO are) */
+    if (slack || (pc != cur && pc != cur + 4)) out = R_ALL;
     const int op = (int)W_OP(w), rs = (int)W_RS(w), rt = (int)W_RT(w), rd = (int)W_RD(w);
     int off;
     if (!w) return;
@@ -1017,9 +1085,11 @@ static void plain_op(uint32_t pc, int hold) {
             const uint32_t c = w & 0x1FFFFFF;
             for (unsigned i = 0; i < sizeof gte_words / sizeof gte_words[0]; i++) {
                 if (gte_words[i].w != c) continue;
+                static const uint8_t caller[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31}; /* (HM's that C may change) */
                 if (S.lock) SW_(C1, TMP_OFF, BZ);
-                li(T1, CODE_FN(rv_flag_live(pc) ? gte_words[i].fn : gte_words[i].nf));
-                jal_to(X5, U.gte);
+                for (unsigned q = 0; q < sizeof caller; q++) if (out >> caller[q] & 1) SW_(HM[caller[q]], R_OFF(caller[q]), BZ);
+                jal_to(XRA, U.gte[!rv_flag_live(pc)][i]);
+                for (unsigned q = 0; q < sizeof caller; q++) if (out >> caller[q] & 1) LW_(HM[caller[q]], R_OFF(caller[q]), BZ);
                 if (S.lock) LW_(C1, TMP_OFF, BZ);
                 S.ck[0] = S.ck[1] = -1;
                 return;
@@ -1226,6 +1296,7 @@ static void pass(void) {
                     uint32_t r2, wr2;
                     rv_info(s->w[i + 1], &r2, &wr2);
                     guard(d, pc + 4);
+                    slack = 1;
                     plain_op(pc, 1);
                     SW_(T1, TMP_OFF + 8, BZ);
                     plain_op(pc + 4, 0);
@@ -1234,6 +1305,7 @@ static void pass(void) {
                         LW_(h, TMP_OFF + 8, BZ);
                         done(d, h);
                     }
+                    slack = 0;
                     s->map[i + 1] = 0;
                     pc += 8;
                     continue;
@@ -1327,7 +1399,14 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
         }
         ram_d = CODE_FN(g_ram) - 0x80000000u;
         labels();
-        for (passno = 1; passno <= 6; passno++) {
+        lv_mem = calloc(words, 4);
+        if (lv_mem) {
+            uint32_t* q = lv_mem;
+            for (int i = 0; i < RV_SEGS; i++) { lv[i] = q; q += (rv_code[i][1] - rv_code[i][0]) >> 2; }
+            memset(hand_ret, 0, sizeof hand_ret);
+            if (!liveness()) memset(lv_mem, 0xFF, 4 * words);
+        }
+        for (passno = 1; passno <= 6 && lv_mem; passno++) {
             J.p = (jc*)g_rv_lo;
             J.end = (jc*)g_rv_hi;
             J.full = 0;
@@ -1351,6 +1430,7 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
         RT_LOG("accesses: %u checked, %u by the same pointer, %u constant, %u on the stack; %u left to the interpreter, %u far jumps, %u to nowhere",
                (unsigned)N.check, (unsigned)N.cached, (unsigned)N.konst, (unsigned)N.sp, (unsigned)N.cexec, (unsigned)N.far, (unsigned)nowhere);
     }
+    free(lv_mem);
     free(fixes);
     free(cold);
     free(fl);

@@ -118,6 +118,10 @@ void plat_gpu_idle(void) {}
 void plat_gpu_wake_producer(void) {}
 void plat_gpu_boost_helper(int on) { (void)on; }
 void plat_pause_wait(void) {}
+int plat_spu_async(void (*job)(void)) { (void)job; return 0; } /* (one core: everything in place) */
+void plat_spu_wait(volatile int* busy) { (void)busy; }
+int plat_list_async(void (*job)(void)) { (void)job; return 0; }
+void plat_list_wait(void) {}
 const char* plat_memcard_path(int port) { (void)port; return NULL; }
 void plat_audio(const int16_t* s, int frames) { audio_crc = crc(s, (size_t)frames * 4, audio_crc); }
 uint64_t plat_time_us(void) { return instret(); } /* (only g_rt_prof's: what drawing and sound take) */
