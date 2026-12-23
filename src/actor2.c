@@ -8,7 +8,7 @@ INCLUDE_ASM("asm/us/nonmatchings/actor2", func_80035048);
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/actor2", func_80037E0C);
 #else
-extern s32 D_800B8938; /* how many are made at most, by their kind */
+extern s32 D_800B8938; /* 4 to 9: those with a higher unk19 are not made (how hard the game is, it seems) */
 s32 func_80042E0C(void);
 s32 func_80037F94(Spawn* s, s32 n, s32 what);
 /* the actors that are to be there when the player is near */

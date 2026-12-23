@@ -73,22 +73,38 @@ is in a header. Unused arguments stay: calls count them. `rand()` is the BIOS's.
 
 `check.sh` plays the game in the cases that call your functions most, runs
 each call twice, C and original, from the same memory, and compares all of
-RAM, the scratchpad, the result, `rand()`'s state and the writes to the
-hardware. In **trials** it changes arguments, fields and variables to values
-the function compares with, so that other branches run, and it calls functions
-that the game does not call there. It prints
+RAM, the scratchpad, the result, the GTE's registers, `rand()`'s state, the
+writes to the hardware and what the runtime is asked for (`MemCard*`, `VSync`,
+the BIOS). Then the **trials**: the original is traced, and what it reads is
+changed so that its comparisons come out another way; an input that reaches
+something new is the start for others. What it writes, and what lies next to
+what it touches, is something else before, so that a store or a load too many
+or too few shows. Functions that the game does not call there get arguments
+that others had. It prints
 
 - what differs: the address, the original's value, the C's, the value before;
   with `changed ...`: a trial, and what was changed for it;
+- how many trials did not count, because the original itself met something
+  that does not happen in the game (an address of nothing, no end);
+- `reads through null in trials at ...`: the original can do that (it reads
+  the start of RAM). If the game does it, the C needs `OR_RAM`;
 - `N of M blocks; not: 20834 ...`: the blocks of the original (addresses
-  without 0x800) that were never compared. **Read those again, line by line,
-  against `--asm`**: nothing else tells whether they are right.
-  `TRIALS=60 CASES=6` gets further.
+  without 0x800) that were never compared. `TRIALS=60 CASES=6` gets further.
+
+**The check does not find everything.** It is good at what one or two changes
+bring out, and blind to what takes three at once: freeing a block of the heap
+whose neighbour is the first one was wrong through thousands of trials. So
+every function is read a second time, best by somebody who did not write it:
+the instructions first (`--asm`), what each branch does, then the C. Mistakes
+that were found that way: a condition the wrong way round (a branch *skips*
+when it holds), a test of the wrong one of two related values, a value cut to
+`s16` too early, a `s8` that is a `u8`. And read what was never compared twice.
 
 Differences that are not mistakes: a result that is garbage in the original on
 some path (`result 4A2B0000, the C's 00000000`); an uninitialised part of a
-structure copied from the original's stack; two arguments of a `synthetic call`
-that overlap. Everything else is one until explained. `the C meets an address of nothing (X at Y of the program)`:
+structure copied from the original's stack; what a register happened to have
+when hand-written code reads it without need; two arguments of a `synthetic
+call` that overlap. Everything else is one until explained. `the C meets an address of nothing (X at Y of the program)`:
 `riscv32-esp-elf-addr2line -fe build/rv-bench/check.elf Y` is the line of C.
 
 A build takes half a minute, a case one to three. Decompile ten or so
@@ -97,4 +113,6 @@ without a build.
 
 `hw` in `native.us.txt` (put.py's section line) is for functions that must not
 run twice: they start a transfer, wait for the hardware, or call something of
-PSY-Q that does. They only get trials. Setting registers of the SPU is not that.
+PSY-Q that does. They only get trials. `tools/show.py --native` compares the
+arguments and results of `native.us.txt` with what the original reads and
+gives. Setting registers of the SPU is not that.

@@ -32,7 +32,7 @@ static uint64_t instret(void) {
 static FILE* disc;
 static uint32_t disc_sectors, audio_crc, max_frames = 600, every = 60;
 static const char* vram_file;
-static struct { uint32_t frame; uint16_t buttons; } presses[80];
+static struct { uint32_t frame; uint16_t buttons; } presses[200];
 static int npresses;
 
 static uint32_t crc_table[256];
@@ -61,11 +61,11 @@ static void io_log(char k, uint32_t a, uint32_t v, int size) {
 }
 #ifdef RV_CHECK
 extern int g_rv_trials, g_rv_nonly;
-extern uint32_t g_rv_only[256];
+extern uint32_t g_rv_only[1200];
 extern void rv_check_report(void);
 #else
 #define rv_trial_end(why) ((void)0)
-volatile int g_rv_trial; /* (crt0.S) */
+volatile int g_rv_trial, g_rv_guard; /* (crt0.S) */
 void rv_trial_trap(uint32_t cause, uint32_t why, uint32_t v) {}
 #endif
 #ifdef RV_CHECK
@@ -291,14 +291,15 @@ int main(void) {
     __asm__ volatile("csrw pmpaddr0, %0; csrw pmpaddr1, %1; csrw pmpcfg0, %2" : :
                      "r"(0x80000000u >> 2 | 0x1FFFFFFu), "r"(0x1FFFFFu), "r"(0x9898u));
 #endif
-    static char buf[8192];
-    char* a[300];
+    static char buf[1 << 17];
+    static char* a[4000];
     int n = 0;
     FILE* f = fopen("args.txt", "r");
     if (!f) { printf("no args.txt\n"); return 1; }
-    while (n < 300 && fgets(buf + strlen(buf), (int)(sizeof buf - strlen(buf)), f)) {} /* one argument a line */
+    while (fgets(buf + strlen(buf), (int)(sizeof buf - strlen(buf)), f)) {} /* one argument a line */
     fclose(f);
-    for (char* t = strtok(buf, "\n"); t && n < 300; t = strtok(NULL, "\n")) a[n++] = t;
+    for (char* t = strtok(buf, "\n"); t && n < 4000; t = strtok(NULL, "\n")) a[n++] = t;
+    if (n == 4000 || strlen(buf) + 2 > sizeof buf) { printf("FATAL: too many arguments\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
     rt_set_movies(0);
     for (int i = 2; i < n; i++) {
@@ -338,7 +339,7 @@ int main(void) {
 #endif
 #ifdef RV_CHECK
         else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
-        else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 256) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
+        else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
@@ -351,7 +352,7 @@ int main(void) {
         }
         else if (!strcmp(a[i], "--press")) {
             char* c = strchr(a[++i], ':');
-            if (c && npresses < 80) {
+            if (c && npresses < 200) {
                 presses[npresses].frame = (uint32_t)atoi(a[i]);
                 presses[npresses++].buttons = (uint16_t)strtoul(c + 1, NULL, 0);
             }

@@ -15,7 +15,7 @@ INCLUDE_ASM("asm/us/nonmatchings/text", func_80015738);
 INCLUDE_ASM("asm/us/nonmatchings/text", func_8001576C);
 #else
 typedef struct {
-    /* 0x00 */ u16 at; /* in its picture: the column, the row << 8 */
+    /* 0x00 */ u16 foot; /* how far below the line; bits 8 to 14: its texture page's column */
     /* 0x02 */ u16 clut;
     /* 0x04 */ u8 v, u;
     /* 0x06 */ u8 height;
@@ -43,7 +43,7 @@ extern TextState D_800B3BCC;
 s32 func_8001576C(s32 glyph, s32 x, s32 y, u8* color) {
     Glyph* g = &D_800B2F3C[glyph];
     PolyFT4* p = (PolyFT4*)D_80088A08;
-    s32 u, v, row, bottom, top;
+    s32 u, v, column, bottom, top;
     if ((u32)(D_80088A2C - D_80088A08) < sizeof(PolyFT4)) {
         return 0;
     }
@@ -57,8 +57,8 @@ s32 func_8001576C(s32 glyph, s32 x, s32 y, u8* color) {
     p->g0 = color[1];
     p->b0 = color[2];
     p->clut = g->clut;
-    row = (g->at & 0x7F00) >> 2;
-    bottom = y + ((g->at & 0xFF) << D_800B3BCC.big);
+    column = (g->foot & 0x7F00) >> 2;
+    bottom = y + ((g->foot & 0xFF) << D_800B3BCC.big);
     top = bottom - (g->height << D_800B3BCC.big);
     p->x0 = p->x2 = x;
     p->x1 = p->x3 = x + g->width;
@@ -70,7 +70,7 @@ s32 func_8001576C(s32 glyph, s32 x, s32 y, u8* color) {
     p->u1 = p->u3 = u + g->width;
     p->v0 = p->v1 = v;
     p->v2 = p->v3 = v + g->height - (D_800B3BCC.big != 0);
-    p->tpage = ((D_800B3BCC.blend - 1) & 3) << 5 | 0x10 | (row & 0x3FF) >> 6;
+    p->tpage = ((D_800B3BCC.blend - 1) & 3) << 5 | 0x10 | (column & 0x3FF) >> 6;
     if (D_800B3BCC.blend != 0) {
         p->code = 0x2E;
     }

@@ -238,7 +238,10 @@ extern void rv_trial_end(int why);
 #define rv_trial_end(why) ((void)0)
 #endif
 void rt_syscall(uint32_t pc) {
-    rv_trial_end(3);
+#ifdef RV_CHECK
+    extern int rv_asks(uint32_t what, const char* name);
+    if (rv_asks(0x10000 | g_cpu.r[4], "")) return;
+#endif
     switch (g_cpu.r[4]) {
     case 1: /* EnterCriticalSection */
         g_cpu.r[2] = (cop0_sr & 0x401u) == 0x401u;

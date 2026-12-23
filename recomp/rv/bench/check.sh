@@ -9,6 +9,10 @@
 #   for each function. NOBUILD=1: with the last build. JOBS (10): QEMUs at a time, on the whole machine. T: seconds a case may take
 H=$(cd "$(dirname "$0")" && pwd); D=$(cd "$H/../../.." && pwd); W=${WORK:-$D/build/rv-bench}
 : "${DISC:?the disc image}"; EXE=${EXE:-$D/disks/us/SLUS_008.84}; R=$W/check; mkdir -p "$R"
+mkdir "$R/lock" 2>/dev/null || { kill -0 "$(cat "$R/lock/pid" 2>/dev/null)" 2>/dev/null && { echo "another check.sh runs here"; exit 1; }; }
+echo $$ > "$R/lock/pid"; trap 'rm -r "$R/lock"' EXIT
+[ "$D/recomp/native.us.txt" -nt "$D/recomp/rv/rv_config_us.h" ] && { "$D/recomp/rv/names.sh" || exit 1; }
+[ -n "$NOBUILD" ] || rm -f "$W/check.elf"
 [ -n "$NOBUILD" ] || WORK=$W "$H/build.sh" rv "$W/check.elf" -DRV_CHECK=${N:-100} -DRV_COUNT -DRV_CODE_BYTES=0x200000u $CFL | grep -v '^built'
 [ -f "$W/check.elf" ] || exit 1
 plan=$(python3 -I "$H/plan.py" "$D" "${CASES:-4}" "$@") || exit 1 # a line of cases, a line of functions (none: all)
@@ -18,7 +22,7 @@ for x in $cs; do
   { [ "${TRIALS:-12}" = 0 ] || printf -- '--trials\n%s\n' "${TRIALS:-12}"; for f in $fs; do printf -- '--only\n%s\n' "$f"; done; } >> "$R/$x/args.txt"
   ( slots=${TMPDIR:-/tmp}/tpm-bench-slots; mkdir -p "$slots" # (a place among the machine's QEMUs)
     while :; do for k in $(seq ${JOBS:-10}); do
-      if mkdir "$slots/$k" 2>/dev/null; then echo $BASHPID > "$slots/$k/pid"; s=$slots/$k; break 2; fi
+      if mkdir "$slots/$k" 2>/dev/null; then sh -c 'echo $PPID' > "$slots/$k/pid"; s=$slots/$k; break 2; fi
       p=$(cat "$slots/$k/pid" 2>/dev/null); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null && rm -f "$slots/$k/pid" && rmdir "$slots/$k" 2>/dev/null
     done; sleep 1; done
     trap 'rm -f "$s/pid"; rmdir "$s"' EXIT

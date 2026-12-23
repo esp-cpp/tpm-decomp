@@ -5,6 +5,7 @@
     tools/show.py --asm 80037E0C ...      the instructions, five to a line
     tools/show.py @src/anim.c             those of a file that are not decompiled yet (--all: all of them)
     tools/show.py --who 8002FE68 ...      who calls it
+    tools/show.py --native                recomp/native.us.txt's arguments and results against what the original reads and gives
 
 Expressions are folded, delay slots are in their place, what saves registers is left out, and forward branches and loops
 are nested where they nest. p->h1E is the s16 at p + 0x1E (w: s32, hu: u16, b: s8, bu: u8), D_xxxxxxxx.w8 the s32 at
@@ -255,7 +256,7 @@ def result(a):
                     r, wr = info(word(q + 4))
                     if "v0" in r: RESULT[a] = True
                     if word(q) >> 26 == 3 or "v0" in wr or word(q) >> 26 == 0: break
-                    q += 4
+                    q = (0x80000000 | (word(q) & 0x3FFFFFF) << 2) - 4 if word(q) >> 26 == 2 else q + 4
                 q += 4
     return RESULT[a] is not False
 
@@ -407,6 +408,14 @@ class Fn:
                     inn[n] = dict(m); work.append(n)
         self.inn = inn
 
+    def text_quiet(self):
+        """the frame and what is loaded from the stack, without a word"""
+        self.frame, self.loads = 0, set()
+        for p in self.blocks[0]:
+            if self.W[p] >> 16 == 0x27BD: self.frame = max(self.frame, -s16(self.W[p] & 0xFFFF))
+        for w in self.W.values():
+            if w >> 26 in LOADS and w >> 21 & 31 == 29: self.loads.add(s16(w & 0xFFFF))
+
     def keeps(self, k, r, v):
         """whether everything that reads r after block k knows it is the constant v"""
         seen, work = set(), list(self.succ[k])
@@ -422,7 +431,7 @@ class Fn:
         a, e, W, blocks, succ, live, lin_, slots, tables, inn = self.a, self.e, self.W, self.blocks, self.succ, self.live, self.lin, self.slots, self.tables, self.inn
         # statements of each block
         self.frame = 0
-        saved = set()
+        self.saved = {} # where the caller's registers are
         for p in blocks[0]:
             w = W[p]
             if w >> 16 == 0x27BD: self.frame = -s16(w & 0xFFFF)
@@ -586,7 +595,7 @@ class Fn:
                 else: setr(rt, ("op", {12: "&", 13: "|", 14: "^"}[o], x, const(w & 0xFFFF)))
             elif o == 15: setr(rt, const(w << 16))
             elif o in LOADS:
-                if rs == "sp" and rt in KEPT and rt != "gp" and self.frame: return  # (restores)
+                if rs == "sp" and rt in KEPT and rt != "gp" and self.saved.get(rt) == im: return  # (restores)
                 e = ("m", LOADS[o], use(rs, i), im & 0xFFFFFFFF)
                 if rs == "sp" and "sp" not in reg: e = ("m", LOADS[o], ("r", "sp"), im & 0xFFFFFFFF)
                 if o in (34, 38):
@@ -595,7 +604,9 @@ class Fn:
                 if rt in regs(e) and False: pass
                 setr(rt, e)
             elif o in STORES:
-                if rs == "sp" and first and rt in KEPT and get(rt) == ("r", rt): return  # (saves)
+                if rs == "sp" and first and rt in KEPT and get(rt) == ("r", rt) and rt not in self.saved: # (saves)
+                    self.saved[rt] = im
+                    return
                 x, y = use(rs, i), use(rt, i)
                 flush_mem(i)
                 x, y = (get(rs) if x != get(rs) else x), (get(rt) if y != get(rt) else y)
@@ -881,6 +892,16 @@ if __name__ == "__main__":
             for m in re.finditer(r'(#ifndef NON_MATCHING\n)?INCLUDE_ASM\("[^"]*", (\w+)\)', text):
                 if not m[1] or "--all" in opts: todo.append(m[2])
         elif not q.startswith("--"): todo.append(q)
+    if "--native" in opts:
+        for l in open(os.path.join(ROOT, "recomp/native.us.txt")):
+            if not l.startswith("0x"): continue
+            x = l.split()
+            a, f = int(x[0], 16), fn(int(x[0], 16))
+            f.text_quiet()
+            stack = max([(k - f.frame) // 4 + 1 for k in f.loads if k >= f.frame + 16] or [0])
+            most = max([int(r[1]) + 1 for r in f.lin[0] if r in ("a0", "a1", "a2", "a3")] + [stack])
+            if most > int(x[2]): print("%s: %s arguments in native.us.txt, the original reads %d" % (x[1], x[2], most))
+            if "v" in x[3:] and result(a) and RESULT[a]: print("%s: no result in native.us.txt, and callers read one" % x[1])
     for q in todo:
         a = back[q] if q in back else int(q.replace("func_", ""), 16)
         if "--who" in opts:

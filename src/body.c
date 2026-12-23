@@ -11,7 +11,8 @@ extern Skeleton* D_800B6EA8;
 extern Model* D_800B6EAC;
 extern Model* D_800B6EB0;
 extern s32 D_80059AC4;
-extern struct { s16 unk0, light, unk4[4]; } D_80077A58[];
+extern struct { s16 unk0, nearer, unk4[4]; } D_80077A58[]; /* by level: how much is added to a figure's height
+                                                              * where its place in the drawing order is computed */
 extern struct { u32 color; s32 unk4; } D_800792FC[];
 s32 func_80058D28(s32 x, s32 y, s32 z, s32 radius); /* is it out of sight? */
 void func_8002F654(Skeleton* s, Matrix* at);
@@ -55,7 +56,7 @@ void func_80029A14(Skeleton* s, Matrix* at) {
     if (D_800B6AD4 == 4 && ((void**)D_8009A9A0->unk1C)[3] == s->body->unk4) {
         D_80059AC4 = -192;
     } else {
-        D_80059AC4 = D_80077A58[D_800B6AD4].light;
+        D_80059AC4 = D_80077A58[D_800B6AD4].nearer;
     }
     func_80058D98(s->bones->t);
     *(s32*)SCRATCH(8) = 0;

@@ -16,7 +16,7 @@ typedef struct {
     /* 0x04 */ s32 unk4;
     /* 0x08 */ s32 on;
     /* 0x0C */ s32 unkC[2];
-    /* 0x14 */ s32 depth;
+    /* 0x14 */ s32 cue; /* (the GTE's, by its depth) */
     /* 0x18 */ u32 packets; /* the last one of its list */
     /* 0x1C */ void* first;
     /* 0x20 */ SVec at;
@@ -33,7 +33,7 @@ extern u32 D_800B4750; /* a bit for each that is used */
 typedef struct {
     /* 0x0 */ u32* last;
     /* 0x4 */ void* first;
-    /* 0x8 */ s32 depth;
+    /* 0x8 */ s32 cue;
     /* 0xC */ s32 at;
 } TrailDraw; /* size = 0x10 */
 extern TrailDraw D_800B4754[16];
@@ -48,7 +48,7 @@ void* func_8001FAB0(void* packets, s32 unused, TrailDraw** lists, s32* count) {
     func_80084368();
     for (i = 0; i < 16; i++) {
         if (D_800B4250[i].on) {
-            RotTransPers(&D_800B4250[i].at, &D_800B4250[i].xy, &D_800B4250[i].depth, &flag);
+            RotTransPers(&D_800B4250[i].at, &D_800B4250[i].xy, &D_800B4250[i].cue, &flag);
         }
         D_800B4250[i].packets = 0;
         D_800B4250[i].first = NULL;
@@ -71,7 +71,7 @@ void* func_8001FAB0(void* packets, s32 unused, TrailDraw** lists, s32* count) {
             p[1] = t->mode;
             D_800B4754[n].last = p;
             D_800B4754[n].first = t->first;
-            D_800B4754[n].depth = t->depth;
+            D_800B4754[n].cue = t->cue;
             at = func_800848A4(&t->at) - 16;
             p += 2;
             if (at < 0) {
@@ -115,7 +115,7 @@ INCLUDE_ASM("asm/us/nonmatchings/effects", func_80020798);
 /* Particles: sixteen places they come from, each with a list of its own. */
 typedef struct Particle {
     /* 0x00 */ struct Particle* next;
-    /* 0x04 */ u32 from, to; /* colors */
+    /* 0x04 */ u32 from, to; /* colors (its life counts down) */
     /* 0x0C */ s32 unkC;
     /* 0x10 */ s16 x, y;
     /* 0x14 */ s16 vx, vy;
@@ -169,7 +169,7 @@ extern struct {
     s32 unk4[2];
     s32 depth;
 } D_800B5248;
-extern s16 D_8007B03C[256]; /* sines */
+extern s16 D_8007B03C[512]; /* sines: a turn and a quarter, and more */
 /* pictures the billboards are of */
 typedef struct {
     /* 0x00 */ s32 unk0[3];
@@ -496,7 +496,7 @@ INCLUDE_ASM("asm/us/nonmatchings/effects", func_8002331C);
 typedef struct Flyer {
     /* 0x00 */ s16 x, y, z;
     /* 0x06 */ u16 flags; /* 1: it is over */
-    /* 0x08 */ u32 from, to;
+    /* 0x08 */ u32 to, from;
     /* 0x10 */ s32 time;
     /* 0x14 */ s32 size, sizeSpeed; /* << 16 */
     /* 0x1C */ s16 kind, unk1E;
@@ -535,7 +535,7 @@ void func_8002331C(s32 time) {
             if (frame > kind->frames - 1) {
                 frame = kind->frames - 1;
             }
-            func_8005D970(f->from, f->to, f->time * kind->speed >> 8);
+            func_8005D970(f->to, f->from, f->time * kind->speed >> 8);
             f->x += f->vx * time >> 12;
             f->y += f->vy * time >> 12;
             f->z += f->vz * time >> 12;

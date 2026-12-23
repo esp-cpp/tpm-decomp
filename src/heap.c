@@ -64,7 +64,7 @@ void* func_80011CFC(s32 bytes) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/heap", func_80011DC4);
 #else
-/* a block is free again, one with the free ones next to it */
+/* a block is free again, one with the free ones next to it (but the first one stays as it is) */
 void func_80011DC4(void* p) {
     s32 at = (HeapBlock*)p - D_80088A4C - 1;
     s32 size = D_80088A4C[at].size & 0x7FFF;
@@ -76,7 +76,7 @@ void func_80011DC4(void* p) {
         next += D_80088A4C[next].size;
     }
     last = at - (D_80088A4C[at].before & 0x7FFF);
-    if (!(D_80088A4C[last].size & HEAP_USED) && at != 0) {
+    if (!(D_80088A4C[last].size & HEAP_USED) && last != 0) {
         D_80088A4C[last].size += D_80088A4C[at].size;
         at = last;
     }

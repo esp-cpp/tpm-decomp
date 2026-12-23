@@ -49,7 +49,8 @@ typedef struct {
 } RvHle;
 extern RvHle g_rv_hle[];
 #ifdef RV_CHECK
-void rv_checked(uint32_t a), rv_trial_end(int why);
+void rv_checked(uint32_t a), rv_trial_end(int why), rv_null(uint32_t pc, uint32_t ea);
+int rv_asks(uint32_t what, const char* name); /* the runtime is called: noted; 1: in a trial, it has its answer */
 extern volatile int g_rv_trial;
 #endif
 extern const unsigned g_rv_nhle;

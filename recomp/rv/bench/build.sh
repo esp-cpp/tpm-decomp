@@ -34,7 +34,8 @@ for s in "${native[@]}"; do # the decompiled functions (recomp/native.us.txt), a
   o=$O/$(basename "${s%.*}").o; objs+=("$o"); rm -f "$o"
   $CC $ARCH -O2 -g -w -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -Dmain=tpm_main -I"$D/include" -c "$s" -o "$o" &
 done
-rm -f "$O/bench_main.o"; $CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o"
+rm -f "$O/bench_main.o"; $CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o" || { wait; exit 1; }
 wait
+rm -f "$out"
 $CC $ARCH -nostartfiles -T "$B/link.ld" -specs=semihost.specs -Wl,--gc-sections,--no-warn-rwx-segments,--wrap=mem_read_slow,--wrap=mem_write_slow,--wrap=rt_poll -o "$out" "$B/crt0.S" "$O/bench_main.o" "${objs[@]}" -lm
 echo "built $out"

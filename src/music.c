@@ -14,7 +14,7 @@ typedef struct {
     /* 0x0C */ s32 unkC[4];
 } MusicStream; /* size = 0x1C */
 extern MusicStream D_8009A9C0[2];
-extern u8 D_80077B41; /* left and right the other way */
+extern u8 D_80077B41; /* stereo: a voice for each side; 0: both on both (options) */
 /* a stream's volume to its two voices, the left and the right one */
 void func_80013218(s32 stream) {
     SpuVoiceAttr attr;

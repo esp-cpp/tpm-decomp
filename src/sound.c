@@ -6,7 +6,7 @@
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002D400);
 #else
-/* Something the actors take or meet is over: up to four numbers, a byte each. */
+/* Up to four numbers, a byte each: a bit is set for them in a table of the level's. */
 extern u32* D_8009A9A4;
 void func_8002D400(u32* what) {
     if (what != NULL) {
@@ -105,7 +105,7 @@ s32 func_8002D748(void* face, SVec* at) {
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002D788);
 #else
 s32 func_80057418(SVec* a, SVec* b, s32 c, s32 d, s32 e, s32 f, s32 g);
-/* how far from one place to the other, if there is a way */
+/* is there a face between the two (0: no), FAR_AWAY if they are too far apart */
 static s32 are_near(SVec* a, SVec* b) {
     s16 dx = a->x - b->x;
     s16 dy = a->y - b->y;
@@ -392,7 +392,7 @@ INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002DFD0);
 #else
 extern s32 D_8007A0D4, D_8007A0D8; /* the last piece of music: its track, its number */
 extern s32 D_8007A0DC, D_8007A0E0; /* and of speech */
-extern u8 D_80077B35;              /* music on (options) */
+extern u8 D_80077B35;              /* music and speech on (options) */
 void func_80013408(s32 id);
 void func_8001337C(s32 id);
 void func_8002DFD0(s32 sound, s16* owner) {
@@ -665,7 +665,7 @@ s32 func_8002E718(s32 voice, s32 moved) {
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002E88C);
 #else
 void func_8002EA54(s32 voice);
-/* how loud a sound is by its distance; it is let go when its voice is done */
+/* how loud a sound is by its distance; one whose voice is done gets marked for func_8002E42C */
 void func_8002E88C(s32 voice, s16* at, s16* listener) {
     if (D_800B70C0[voice].flags & 2) {
         SpuVolume volume;
@@ -793,7 +793,7 @@ void func_8002ECE8(s32 id, s32 flags) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002ED40);
 #else
-/* a sound of the menus', that loud */
+/* one of the level's sounds, or of the bank, that loud, from nowhere */
 s32 func_8002ED40(s32 id, s32 volume, s32 flags) {
     s32 voice;
     if (D_8007A0F4 == 0) {

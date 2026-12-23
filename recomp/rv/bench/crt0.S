@@ -55,7 +55,7 @@ _start:
 	.globl _trap
 	.balign 4
 _trap:	csrw mscratch, t0
-	la t0, g_rv_trial         # (a trial's: check.c goes on)
+	la t0, g_rv_guard         # (a comparison's: check.c goes on)
 	lw t0, 0(t0)
 	bnez t0, 1f
 	csrr t0, mscratch

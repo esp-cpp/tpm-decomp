@@ -121,7 +121,7 @@ void func_8002F340(Skeleton* s) {
         func_8001FD00(6, &v, 18, 1, 0x100, 1, 1, 0x80FFD0, 0x40FFD0, 0x7D0);
         func_8002E49C(3, 0x1400);
         func_8002E49C(0, 255);
-        func_8002E4F0(-1, 0x8116, NULL, &v.x, 0x822);
+        func_8002E4F0(0, 0x8116, NULL, &v.x, 0x822);
     }
     if (s->flags >= 0) {
         for (i = 1; i < model->boneCount; i++) {
@@ -160,20 +160,19 @@ void func_8002F340(Skeleton* s) {
 INCLUDE_ASM("asm/us/nonmatchings/anim", func_8002F654);
 #else
 void func_80059AC8(Matrix* m, SVec* angles); /* a rotation */
-void func_80059AD4(Matrix* m, SVec* angles, Vec3* t);
+void func_80059AD4(Matrix* m, SVec* angles, SVec* t);
 void func_80059C04(Matrix* to, Matrix* a, Matrix* b); /* a * b */
 #define SLOWER(V) ((V) - ((V) > 0 ? 5 : -5))
 /* the pieces fall a frame long, on a floor at `at`'s height */
 void func_8002F654(Skeleton* s, Matrix* at) {
     Model* model = ADDR24(s->model);
-    s16 floor = at->t[2];
+    s32 floor = at->t[2];
     s32 moves = 0;
     s16 i;
     if (s->flags & SKEL_FALLS) {
         for (i = 1; i < model->boneCount; i++) {
             Matrix turn;
-            SVec angles, v;
-            Vec3 none;
+            SVec angles, v, none;
             Matrix* m = &s->bones[i];
             s16 x, y, z, turning;
             if (model->bones[i].part < 0) {

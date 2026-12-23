@@ -197,7 +197,7 @@ RV_NATIVE(X)
 #define Y(a, name, args, result, twice) {a, name, 0, args, result, twice},
 #else /* testing: every call of one is a comparison (bench/check.c), and a trial there does not get to the hardware */
 #define X(a, name, wrap) {a, trial_##name, wrap, -1},
-#define T(a, name, wrap) static void trial_##name(void) { rv_trial_end(3); hle_##name(); }
+#define T(a, name, wrap) static void trial_##name(void) { if (!rv_asks(a, #name)) hle_##name(); }
 RV_HLE(T)
 #define Y(a, name, args, result, twice) {a, name, 1, args, result, twice, check_##name},
 #define Z(a, name, args, result, twice) static void check_##name(void) { rv_checked(a); }
@@ -299,7 +299,10 @@ static void strict(uint32_t pc, uint32_t w, uint32_t ea) {
     if (!g_rv_trial || (!(W_OP(w) >= 32 && W_OP(w) <= 46) && W_OP(w) != 50 && W_OP(w) != 58)) return;
     if ((ea & 0x1FFFFFFFu) - 0x1F801C00u < 0x280u) return; /* (the SPU's registers) */
     if (g_rv_trial == 2 && ea >> 27 == 9) return; /* (a variable of the C's) */
-    if (ea - RT_PTR(0) >= RAM_SIZE && (ea & 0x7FFFFFFFu) - CODE_FN(g_scratch) >= SCRATCH_SIZE) rv_trial_end(1);
+    if (ea - RT_PTR(0) >= RAM_SIZE && (ea & 0x7FFFFFFFu) - CODE_FN(g_scratch) >= SCRATCH_SIZE) {
+        rv_null(pc, ea);
+        rv_trial_end(1);
+    }
 }
 #else
 #define strict(pc, w, ea) ((void)0)
