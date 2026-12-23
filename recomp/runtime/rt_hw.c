@@ -95,6 +95,9 @@ static void dma_gpu(void) {
         for (int guard = 0; guard < 0x40000; guard++) {
             uint32_t hdr = LW(0x80000000u | addr);
             uint32_t n = hdr >> 24;
+#ifdef RV_STRICT
+            if (n > 32) RT_LOG("STRICT list at %08X: %08X", (unsigned)addr, (unsigned)hdr);
+#endif
             if (n && addr + 4 * n < RAM_SIZE) {
                 gpu_gp0_words((const uint32_t*)(g_ram + addr + 4), n);
             } else {
@@ -119,7 +122,7 @@ static void dma_otc(void) {
     if (!n) n = 0x10000;
     gpu_list_cleared(addr - 4 * (n - 1), addr); /* (lists sent from it walked first) */
     for (uint32_t i = 0; i + 1 < n; i++, addr -= 4)
-        SW(0x80000000u | addr, (addr - 4) & 0xFFFFFFu);
+        SW(0x80000000u | addr, RT_PTR(addr - 4) & 0xFFFFFFu);
     SW(0x80000000u | addr, 0xFFFFFFu);
 }
 

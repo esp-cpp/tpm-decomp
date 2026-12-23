@@ -75,9 +75,20 @@ register uint8_t* rt_ram_reg __asm__(RT_STR(RT_RAM_REG));
 #define RAM8(o) (RT_RAM[o])
 #define SCR8(o) (g_scratch[o])
 
+/* The game's pointers. With the translator (RT_RV) they are the host's own: guest RAM is at a multiple of 2 MB, so an
+ * address's low 21 bits say where in it, whichever way it is written (rv/rv.h). */
+#ifdef RT_RV
+#define RT_PTR(a) ((uint32_t)(uintptr_t)g_ram + ((a) & (RAM_SIZE - 1)))
+#else
+#define RT_PTR(a) (a)
+#endif
+
 /* Where a guest address lands in g_ram, or -1 for the rest. KUSEG, KSEG0
  * and KSEG1 all see the same 2 MB (mirrored over 8 MB). */
 RT_ACCESS int32_t ram_off(uint32_t a) {
+#ifdef RT_RV
+    if (RT_LIKELY(a - RT_PTR(0) < RAM_SIZE)) return (int32_t)(a & (RAM_SIZE - 1));
+#endif
     uint32_t p = a & 0x1FFFFFFFu;
     if (RT_LIKELY(p < 0x00800000u)) return (int32_t)(p & (RAM_SIZE - 1));
     return -1;
@@ -88,6 +99,10 @@ RT_ACCESS int32_t ram_off(uint32_t a) {
 RT_ACCESS uint32_t scr_off(uint32_t a) { return a - 0x1F800000u; }
 /* the rest: the scratchpad's mirrors and I/O */
 RT_ACCESS int32_t scr_off_any(uint32_t a) {
+#ifdef RT_RV /* (hand-written code marks pointers with the top bit) */
+    const uint32_t s = (a & 0x7FFFFFFFu) - (uint32_t)(uintptr_t)g_scratch;
+    if (s < SCRATCH_SIZE) return (int32_t)s;
+#endif
     uint32_t p = a & 0x1FFFFFFFu;
     if ((p & 0xFFFFFC00u) == 0x1F800000u) return (int32_t)(p & 0x3FFu);
     return -1;

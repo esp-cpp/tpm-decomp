@@ -16,7 +16,7 @@ if [ "$kind" = c ]; then
   [ -f "$GEN/recomp_table.c" ] || python3 "$D/tools/recomp.py" "$EXE" "$GEN" --files 16 --scratch-sites "$D/config/scratch_sites.us.txt" ${DISC:+--disc "$DISC"} $RECOMP_FLAGS
   CF="$CF -I$GEN"; srcs+=("$GEN"/recomp_*.c)
 else
-  CF="$CF -DRT_RV -I$R/rv"; srcs+=("$R"/rv/*.c)
+  CF="$CF -DRT_RV -I$R/rv -DRV_PAGE_ATTR=aligned(4096),section(\".hostram\")"; srcs+=("$R"/rv/*.c)
 fi
 objs=()
 for s in "${srcs[@]}"; do

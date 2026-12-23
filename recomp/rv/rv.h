@@ -56,6 +56,25 @@ extern uint32_t g_rv_nstretch;
 extern uint32_t g_rv_count[2][1 << 19];
 #endif
 
+/* The game's pointers are the host's: guest RAM is at RT_PTR(0) (recomp_rt.h), the scratchpad at g_scratch. What the
+ * executable has as constants becomes one when it is translated: a LUI of RAM or of the scratchpad (rv_host), and the
+ * words of its data (rv_relocate). Not the bare LUI 0x8000 (the sign bit: the compiler's check of divisions, flags)
+ * and the library's 0x1F80 (its registers). */
+#define RV_RAW_LUI(pc, w) (W_IMM(w) == -0x8000 || (((w) & 0xFFFF) == 0x1F80 && (pc) >= 0x80060000u && (pc) < 0x80080000u))
+static inline uint32_t rv_host(uint32_t v) {
+    if (v - 0x80000000u <= RAM_SIZE) return RT_PTR(0) + (v - 0x80000000u); /* (the end too: loops', the first $sp) */
+    if (v - 0x1F800000u <= SCRATCH_SIZE) return (uint32_t)(uintptr_t)g_scratch + (v - 0x1F800000u);
+    return v;
+}
+static inline uint32_t rv_guest(uint32_t t) { return t - RT_PTR(0) < RAM_SIZE ? t - RT_PTR(0) + 0x80000000u : t; }
+/* The game keeps pointers in 24 bits too, with a type or a length in the word's top byte. The instructions where that
+ * shows are config/ptr_sites.us.txt's: what makes an address of 24 bits again puts RV_PTR24 over it, what adds a top
+ * byte takes the host's away, and a branch that tells an address (KSEG0's are negative) from a number asks for bit 30.
+ * One flag is KSEG0's top bit itself: it is put on where the address is loaded (accesses do without it).
+ * RAM and the scratchpad are in the same 16 MB, the first 8 of them (a list's end has bit 23 set). */
+#define RV_PTR24 (RT_PTR(0) & 0xFF000000u)
+enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK };
+int rv_ptr_site(uint32_t pc);
 /* rv_rt.c, called by the code */
 void rv_cexec(uint32_t pc);              /* one instruction */
 uint32_t rv_io_lb(uint32_t a, uint32_t v), rv_io_lh(uint32_t a, uint32_t v), rv_io_lw(uint32_t a, uint32_t v),

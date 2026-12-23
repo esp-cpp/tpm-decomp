@@ -169,8 +169,8 @@ static void fill_black(int y) {
  * letterboxed. */
 static void show_frame(int w, int h, int buf_y) {
     /* the VLC decoder: bitstream at MOV_BS, MDEC words to MOV_OUT */
-    g_cpu.r[4] = MOV_BS;
-    g_cpu.r[5] = MOV_OUT;
+    g_cpu.r[4] = RT_PTR(MOV_BS);
+    g_cpu.r[5] = RT_PTR(MOV_OUT);
     g_cpu.r[31] = 0;
     f_80161D08();
     const uint32_t hdr = LW(MOV_OUT);

@@ -18,6 +18,10 @@ import recomp as R  # noqa: E402
 PLAIN_SP = [(0x80052618, 0x800545B4), (0x800545B4, 0x80054B78), (0x8005A7E4, 0x8005B204), (0x8005B3A0, 0x8005B670)]
 
 
+# words of the data in the range of RAM's addresses that are not pointers: a table of sound levels
+NUMBERS = [0x8007DA4C]
+
+
 def hand_written(insns, funcs):
     """Where the code is hand-written, and may pass anything in any register: the game's compiler never makes ADDI, ADD,
     SUB. Functions between such ones (at most 6) count too, and the overlay."""
@@ -113,6 +117,15 @@ def main():
         print("    " + " ".join("{0x%08X, 0x%06X}," % (pc, r << 16 | v - R.SCR_LO) for pc, r, v in fs[k:k + 5]))
     print("};\n#define RV_FACTS_N %d\n" % len(fs))
     table("rv_flag_live_at", live or [], "GTE commands whose FLAG is read")
+    sites = [l.split("#")[0].split() for l in open(os.path.join(R.ROOT, "config", "ptr_sites.us.txt"))]
+    table("rv_ptr24_at", [int(w[0], 16) for w in sites if w[1:] == ["pointer"]],
+          "addresses made of a word's low 24 bits (config/ptr_sites.us.txt)")
+    table("rv_tag_at", [int(w[0], 16) | (w[2] == "rt") for w in sites if w[1:2] == ["tag"]],
+          "a top byte put over an address (+ 1: the one in rt)")
+    table("rv_sign_at", [int(w[0], 16) for w in sites if w[1:] == ["sign"]], "an address told from a number by its sign")
+    table("rv_mark_at", [int(w[0], 16) for w in sites if w[1:] == ["mark"]], "loads of an address whose top bit is a flag")
+    table("rv_link_at", [int(w[0], 16) for w in sites if w[1:] == ["link"]], "addresses stored in 24 bits")
+    table("rv_numbers", NUMBERS, "words of the data that look like pointers and are numbers")
     hle = []
     for line in open(R.HLE_FILE):
         w = line.split("#")[0].split()

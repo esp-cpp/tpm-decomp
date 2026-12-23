@@ -164,8 +164,6 @@ static const struct { uint32_t w; void (*fn)(void), (*nf)(void); } gte_words[] =
     RT_GTE_WORDS(GW)
 };
 _Static_assert(sizeof gte_words / sizeof gte_words[0] <= 40, "U.gte");
-static uint32_t ram_d; /* host address of guest RAM - 0x80000000 */
-#define SCR_D ((uint32_t)(uintptr_t)g_scratch - 0x1F800000u)
 #define R_OFF(r) (4 * (r))
 #define XSP_OFF ((int)offsetof(RvZone, xsp))
 #define TMP_OFF ((int)offsetof(RvZone, tmp))
@@ -237,7 +235,7 @@ static void stubs(void) {
         E4(IT(0, T1, 0, X0, 0x67));
         for (int i = 0; i < RV_SEGS && !m; i++) {
             if (g_rv_seg[i].hi == g_rv_seg[i].lo) continue;
-            li(X5, g_rv_seg[i].lo);
+            li(X5, RT_PTR(g_rv_seg[i].lo));
             SUB(X5, T1, X5);
             li(C0, g_rv_seg[i].hi - g_rv_seg[i].lo);
             jc* const no = J.p;
@@ -288,31 +286,26 @@ static void stubs(void) {
         LUI(X5, HI20(CODE_FN(io_fn[k])));
         JALR(X0, X5, LO12(CODE_FN(io_fn[k])));
     }
-    /* a pointer (x6) that is not to KSEG0: its host address into C0 or C1; back to x5 (there a jump back, then the
-     * access's guest address for the interpreter) */
+    /* a pointer (x6) that is not one as it is: with the top bit as a mark (hand-written code), without it into C0 or
+     * C1, and back to x5 (there a jump back, then the access's guest address for the interpreter); or the hardware's */
     for (int q = 0; q < 2 * NRG; q++) {
         const int k = q & 1, m = q >> 1, c = k ? C1 : C0;
         U.xlat[m][k] = J.p;
-        SLLI(T1, T1, 3); /* (without its segment) */
-        SRLI(T1, T1, 3);
-        LUI(c, 0u - 0x1F800000u);
-        ADD(c, c, T1);
-        SRLI(c, c, 10);
+        SLLI(T1, T1, 1);
+        SRLI(T1, T1, 1);
+        li(c, RT_PTR(0));
+        SUB(c, T1, c);
+        SRLI(c, c, 21);
         jc* const no = J.p;
         E4(0);
-        LUI(c, SCR_D);
-        ADD(c, c, T1);
+        jc* const it = J.p;
+        MV(c, T1);
         JALR(X0, X5, 0);
         put(no, bt(BNE, c, X0, dist(J.p, no)));
-        SRLI(c, T1, 23); /* RAM: below 8 MB */
-        jc* const io = J.p;
-        E4(0);
-        SLLI(c, T1, 11);
-        SRLI(c, c, 11);
-        li(T1, CODE_FN(g_ram));
-        ADD(c, c, T1);
-        JALR(X0, X5, 0);
-        put(io, bt(BNE, c, X0, dist(J.p, io)));
+        li(c, CODE_FN(g_scratch));
+        SUB(c, T1, c);
+        SRLI(c, c, 10);
+        E4(bt(BEQ, c, X0, dist(it, J.p)));
         U.interp[m] = J.p;
         E(IT(4, X5, 5, C0, 0x03));
         E(IT(6, X5, 5, C1, 0x03));
@@ -329,7 +322,7 @@ static void stubs(void) {
     ADDI(HSP, HSP, -64);
     for (unsigned k = 0; k < sizeof keep; k++) SW_(keep[k], 4 + 4 * (int)k, HSP);
     li(BZ, CODE_FN(&g_rv_page.z));
-    li(DR, ram_d);
+    li(DR, 0);
     LW_(X5, R_OFF(31), BZ);
     SW_(X5, 0, HSP);
     MV(T1, A0);
@@ -362,7 +355,8 @@ uint32_t g_rv_interp_range[2];
 /* ---- the pass ---- */
 enum { F_LABEL = 1, F_SCRATCH = 2, F_KNOWN = 4, F_FAR = 8, F_HLE = 16, F_DATA = 32, F_FACT = 64, F_IO = 128 };
 typedef struct {
-    uint32_t known, pend;      /* registers with a constant; not in its place yet */
+    uint32_t known, pend;      /* registers with a constant (the guest's); not in its place yet */
+    uint32_t raw;              /* the constant is a number, whatever it looks like */
     uint32_t val[32];
     uint32_t alias;            /* registers that are $sp + aoff */
     int32_t aoff[32];
@@ -675,17 +669,18 @@ static uint32_t out; /* the registers read after the instruction being translate
 
 /* ---- registers ---- */
 static int off_of(int r) { return r == 29 ? XSP_OFF : R_OFF(r); }
+static uint32_t konst(int r) { return S.raw >> r & 1 ? S.val[r] : rv_host(S.val[r]); }
 static void mat(int r) { /* a constant to its place (x5) */
-    if (HM[r] > 0) li(HM[r], S.val[r]);
-    else if (r == 29 && !plain) li(SPH, S.val[r] + ram_d);
+    if (HM[r] > 0) li(HM[r], konst(r));
+    else if (r == 29 && !plain) li(SPH, konst(r));
     else if (!S.val[r]) SW_(X0, off_of(r), BZ);
-    else { li(X5, S.val[r]); SW_(X5, off_of(r), BZ); }
+    else { li(X5, konst(r)); SW_(X5, off_of(r), BZ); }
     S.pend &= ~(1u << r);
 }
 static int use(int r, int tmp) { /* the host register with guest register r (tmp if it has none) */
     if (!r || ((S.known >> r & 1) && !S.val[r])) return X0;
     if (HM[r] > 0) { if (S.pend >> r & 1) mat(r); return HM[r]; }
-    if (S.pend >> r & 1) { li(tmp, S.val[r]); return tmp; }
+    if (S.pend >> r & 1) { li(tmp, konst(r)); return tmp; }
     if (r == 29 && !plain) { SUB(tmp, SPH, DR); return tmp; }
     if (J.t1 == r) return T1;
     LW_(tmp, off_of(r), BZ);
@@ -729,9 +724,10 @@ static void hl_flush(uint32_t pc, int slot_done) { /* HI and LO to their place, 
 static void guard(int r, uint32_t next) { /* before r changes */
     if (S.hl && (S.hrs == r || S.hrt == r)) hl_flush(next, 0);
 }
-static void setk(int r, uint32_t v) {
+static void setk(int r, uint32_t v, int raw) {
     if (!r) return;
     forget(r);
+    S.raw = (S.raw & ~(1u << r)) | (uint32_t)raw << r;
     S.known |= 1u << r;
     S.pend |= 1u << r;
     S.val[r] = v;
@@ -848,31 +844,16 @@ static int place(uint32_t pc, int rs, int32_t imm, int* off) {
             k = cache();
             const int c = CREG(k);
             N.check++;
-            if (fl & F_KNOWN) {
-                LUI(c, SCR_D);
-                ADD(c, c, h);
-            } else {
+            if (fl & F_KNOWN) MV(c, h);
+            else {
                 if (ncold == COLD_MOST) { J.full = 1; return -1; }
                 Cold* q = &cold[ncold++];
                 *q = (Cold){.k = (uint8_t)k, .reg = (uint8_t)rs, .plain = (uint8_t)plain, .hand = (uint8_t)hand, .rg = (uint8_t)rg, .pc = cur, .s = S};
-                if (fl & F_SCRATCH) {
-                    SRLI(c, h, 10);
-                    LUI(X5, 0x7E000);
-                    q->at = J.p; q->f3 = BNE; q->a = (uint8_t)c; q->b = X5;
-                    E4(0);
-                    LUI(c, SCR_D);
-                    ADD(c, c, h);
-                } else if (hand) { /* (it also has the scratchpad at 0x9F800000: all of the address) */
-                    SRLI(c, h, 21);
-                    ADDI(c, c, -0x400);
-                    q->at = J.p; q->f3 = BNE; q->a = (uint8_t)c; q->b = X0;
-                    E4(0);
-                    ADD(c, h, DR);
-                } else {
-                    q->at = J.p; q->f3 = BGE; q->a = (uint8_t)h; q->b = X0;
-                    E4(0);
-                    ADD(c, h, DR);
-                }
+                SRLI(c, h, 30); /* (the host's memory is at 0x4..., the hardware at 0x1F8...; a mark: the top bit) */
+                ADDI(c, c, -1);
+                q->at = J.p; q->f3 = BNE; q->a = (uint8_t)c; q->b = X0;
+                E4(0);
+                MV(c, h);
                 q->resume = J.p;
                 J.t1 = -1; /* (the stub takes x6) */
             }
@@ -1001,8 +982,8 @@ static void io(uint32_t pc, uint32_t w) {
 
 /* ---- one instruction ---- */
 static void move(int d, int s) {
-    if (!s) { setk(d, 0); return; }
-    if (S.known >> s & 1) { setk(d, S.val[s]); return; }
+    if (!s) { setk(d, 0, 0); return; }
+    if (S.known >> s & 1) { setk(d, S.val[s], S.raw >> s & 1); return; }
     if (d == s) return;
     const uint32_t al = S.alias >> s & 1;
     const int32_t ao = s == 29 && !plain ? 0 : S.aoff[s];
@@ -1011,7 +992,7 @@ static void move(int d, int s) {
     done(d, h);
     if (is && d != 29) { S.alias |= 1u << d; S.aoff[d] = ao; }
 }
-static void alu(uint32_t w) {
+static void alu(uint32_t pc, uint32_t w) {
     const int op = (int)W_OP(w), fn = (int)W_FN(w), rs = (int)W_RS(w), rt = (int)W_RT(w), d = op ? rt : (int)W_RD(w);
     const int32_t im = W_IMM(w);
     if (!d) return;
@@ -1019,7 +1000,13 @@ static void alu(uint32_t w) {
 #define KN(r) (!(r) || S.known >> (r) & 1)
 #define KV(r) ((r) ? S.val[r] : 0)
     const int sh = !op && fn < 4;
-    if (op ? op == 15 || KN(rs) : KN(rt) && (sh || KN(rs))) { setk(d, rv_alu(w, KV(rs), KV(rt))); return; }
+    if (op ? op == 15 || KN(rs) : KN(rt) && (sh || KN(rs))) {
+        /* (what is not an address any more is made of the host's) */
+        const int sum = op ? op == 15 || op == 13 || op <= 9 : fn >= 32 && fn < 36;
+        if (sum) setk(d, rv_alu(w, KV(rs), KV(rt)), op == 15 ? RV_RAW_LUI(pc, w) : ((S.raw >> rs) | (op ? 0 : S.raw >> rt)) & 1);
+        else setk(d, rv_alu(w, rs ? konst(rs) : 0, !op && rt ? konst(rt) : 0), 1);
+        return;
+    }
     if (op == 8 || op == 9) {
         if (rs == 29 && !plain) {
             if (d == 29 && FITS(im)) {
@@ -1048,9 +1035,10 @@ static void alu(uint32_t w) {
         if (al) { S.alias |= 1u << d; S.aoff[d] = ao; }
         return;
     }
-    if (!op && !sh && (fn == 33 || fn == 32 || fn == 37 || fn == 38) && KN(rt) && !KV(rt)) { move(d, rs); return; }
-    if (!op && !sh && (fn == 33 || fn == 32 || fn == 37 || fn == 38) && KN(rs) && !KV(rs)) { move(d, rt); return; }
-    const int a = sh ? 0 : use(rs, T1);
+    const int site = op ? P_NONE : rv_ptr_site(pc);
+    if (!op && !sh && !site && (fn == 33 || fn == 32 || fn == 37 || fn == 38) && KN(rt) && !KV(rt)) { move(d, rs); return; }
+    if (!op && !sh && !site && (fn == 33 || fn == 32 || fn == 37 || fn == 38) && KN(rs) && !KV(rs)) { move(d, rt); return; }
+    int a = sh ? 0 : use(rs, T1);
     if (op) {
         const int h = dst(d);
         const uint32_t iu = w & 0xFFFF;
@@ -1073,7 +1061,15 @@ static void alu(uint32_t w) {
         done(d, h);
         return;
     }
-    const int b = use(rt, X5), h = dst(d);
+    int b = use(rt, X5);
+    const int h = dst(d);
+    if (site == P_TAG_RS || site == P_TAG_RT) { /* (without the host's top byte) */
+        int* const p = site == P_TAG_RS ? &a : &b;
+        const int tmp = p == &a && b == X5 ? T1 : X5;
+        SLLI(tmp, *p, 8);
+        SRLI(tmp, tmp, 8);
+        *p = tmp;
+    }
     switch (fn) {
     case 0: SLLI(h, b, W_SA(w)); break;
     case 2: SRLI(h, b, W_SA(w)); break;
@@ -1089,6 +1085,13 @@ static void alu(uint32_t w) {
     case 39: E(RT(0, b, a, 6, h)); XORI(h, h, -1); break;
     case 42: E(RT(0, b, a, 2, h)); break;
     default: E(RT(0, b, a, 3, h)); break;
+    }
+    if (site == P_POINTER) { /* (null stays null) */
+        jc* const null = J.p;
+        E4(0);
+        LUI(X5, RV_PTR24);
+        E(RT(0, X5, h, 6, h));
+        put(null, bt(BEQ, h, X0, dist(J.p, null)));
     }
     done(d, h);
 }
@@ -1145,9 +1148,9 @@ static void plain_op(uint32_t pc, int hold) {
         case 12: case 13: cexec(pc); return;
         }
         { uint32_t r, wr; if (rv_info(w, &r, &wr) == K_TRAP) { cexec(pc); return; } }
-        alu(w);
+        alu(pc, w);
         return;
-    case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: alu(w); return;
+    case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: alu(pc, w); return;
     case 32: case 33: case 35: case 36: case 37: {
         static const uint8_t f3[8] = {0, 1, 0, 2, 4, 5, 0, 0};
         if (rt && !hold) guard(rt, pc + 4);
@@ -1156,6 +1159,7 @@ static void plain_op(uint32_t pc, int hold) {
         if (b < 0) { if (hold) J.full = 1; io(pc, w); return; }
         const int h = hold ? T1 : rt ? dst(rt) : X5;
         E(IT(off, b, f3[op - 32], h, 0x03));
+        if (op == 35 && rv_ptr_site(pc) == P_MARK) { LUI(X5, 0x80000000u); E(RT(0, X5, h, 6, h)); }
         if (rt && !hold) done(rt, h);
         return;
     }
@@ -1163,7 +1167,9 @@ static void plain_op(uint32_t pc, int hold) {
         if (flags_at(pc) & F_IO) { io(pc, w); return; }
         const int b = place(pc, rs, W_IMM(w), &off);
         if (b < 0) { io(pc, w); return; }
-        E(ST(off, use(rt, T1), b, op == 43 ? 2 : op - 40));
+        int v = use(rt, T1);
+        if (op == 43 && rv_ptr_site(pc) == P_LINK) { SLLI(T1, v, 8); SRLI(T1, T1, 8); v = T1; }
+        E(ST(off, v, b, op == 43 ? 2 : op - 40));
         return;
     }
     case 34: case 38: case 42: case 46: {
@@ -1310,6 +1316,7 @@ static int control(void) {
         if (op == 5 && rs == rt) return 1;
         if (held) a = C1;
         else a = use(rs, T1);
+        if (rv_ptr_site(pc) == P_SIGN) { SLLI(X5, a, 1); a = X5; }
         switch (op) {
         case 1: f3 = rt & 1 ? BGE : BLT; break;
         case 4: case 5: f3 = op == 4 ? BEQ : BNE; if (!held) b = use(rt, X5); break;
@@ -1440,6 +1447,7 @@ static void pass(void) {
                     if (rv_facts[q][0] == pc) {
                         const int r = (int)(rv_facts[q][1] >> 16);
                         S.known |= 1u << r;
+                        S.raw &= ~(1u << r);
                         S.val[r] = 0x1F800000u + (rv_facts[q][1] & 0xFFFF);
                     }
             prev_at = s->map[i];
@@ -1587,8 +1595,8 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
             map += (rv_code[i][1] - rv_code[i][0]) >> 2;
             f += (rv_code[i][1] - rv_code[i][0]) >> 2;
         }
-        ram_d = CODE_FN(g_ram) - 0x80000000u;
         g_rv_ngate = 0;
+        if (g_rv_interp_range[1]) gate_to(RV_RG1_LO); /* (interpreted calls ask for none) */
         labels();
         lv_mem = calloc(words, 4);
         if (lv_mem) {

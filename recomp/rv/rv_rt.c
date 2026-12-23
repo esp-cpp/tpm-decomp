@@ -8,7 +8,10 @@
 #include "rt_internal.h"
 #include "rt_platform.h"
 
-RvPage g_rv_page __attribute__((aligned(4096)));
+#ifndef RV_PAGE_ATTR
+#define RV_PAGE_ATTR aligned(4096)
+#endif
+RvPage g_rv_page __attribute__((RV_PAGE_ATTR));
 RvSeg g_rv_seg[RV_SEGS];
 uint8_t *g_rv_lo, *g_rv_hi;
 void (*g_rv_enter)(const void* host);
@@ -114,15 +117,21 @@ static int find(const uint32_t* t, int n, uint32_t a) { /* the last one <= a */
 }
 int rv_function(uint32_t a) { return find(rv_funcs, RV_FUNCS_N, a); }
 int rv_same_function(uint32_t a, uint32_t b) { return rv_function(a) == rv_function(b); }
-int rv_flag_live(uint32_t pc) {
-    const int k = find(rv_flag_live_at, RV_FLAG_LIVE_AT_N, pc);
-    return k >= 0 && rv_flag_live_at[k] == pc;
+static int listed(const uint32_t* t, int n, uint32_t a) {
+    const int k = find(t, n, a);
+    return k >= 0 && t[k] == a;
+}
+int rv_flag_live(uint32_t pc) { return listed(rv_flag_live_at, RV_FLAG_LIVE_AT_N, pc); }
+int rv_ptr_site(uint32_t pc) {
+    return listed(rv_ptr24_at, RV_PTR24_AT_N, pc) ? P_POINTER : listed(rv_tag_at, RV_TAG_AT_N, pc) ? P_TAG_RS :
+           listed(rv_tag_at, RV_TAG_AT_N, pc + 1) ? P_TAG_RT : listed(rv_link_at, RV_LINK_AT_N, pc) ? P_LINK :
+           listed(rv_sign_at, RV_SIGN_AT_N, pc) ? P_SIGN : listed(rv_mark_at, RV_MARK_AT_N, pc) ? P_MARK : P_NONE;
 }
 
 /* ---- where the code is ---- */
 static const void* host_of(uint32_t t, int rg) { /* for code of region rg */
     if (t - CODE_FN(g_rv_lo) < (uint32_t)(g_rv_hi - g_rv_lo)) return (const void*)(uintptr_t)t; /* a $ra of the code's */
-    t = (t & 0x1FFFFFFFu) | 0x80000000u;
+    t = (rv_guest(t) & 0x1FFFFFFFu) | 0x80000000u;
     if (rv_region(t)) {
         if (rg) return !(t & 3) && g_rv_rg1[(t - RV_RG1_LO) >> 2] ? g_rv_lo + g_rv_rg1[(t - RV_RG1_LO) >> 2] : NULL;
         for (int i = 0; i < g_rv_ngate; i++) if (g_rv_gate[i].addr == t) return g_rv_lo + g_rv_gate[i].at;
@@ -163,6 +172,7 @@ const void* rv_indirect(uint32_t t, int rg) {
     }
     const void* h = host_of(t, rg);
     if (h) return h;
+    t = rv_guest(t);
     if (in_code(t)) return rv_interp(t);
     rt_fatal("jump to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
 }
@@ -189,10 +199,57 @@ void f_80161D08(void) { rt_dispatch(0x80161D08u); }
 /* ---- the interpreter ---- */
 static uint32_t word(uint32_t pc) { return *(const uint32_t*)(g_ram + (pc & (RAM_SIZE - 1))); }
 
+#ifdef RV_STRICT
+/* testing: a pointer that is still the PlayStation's (it works here, in C, and nowhere else) */
+static uint32_t guest_of(uint32_t h) { /* the label whose code is there */
+    for (int i = 0; i < RV_SEGS; i++)
+        for (uint32_t a = g_rv_seg[i].lo; a < g_rv_seg[i].hi; a += 4)
+            if (g_rv_seg[i].map[(a - g_rv_seg[i].lo) >> 2] == h - CODE_FN(g_rv_lo)) return a;
+    return h;
+}
+static void strict(uint32_t pc, uint32_t w, uint32_t ea) {
+    static uint32_t seen[2000];
+    static int n;
+    if (!(W_IS_LOAD(w) && W_OP(w) != 18 && W_OP(w) != 16) && !(W_OP(w) >= 40 && W_OP(w) <= 46) && W_OP(w) != 50 && W_OP(w) != 58) return;
+    if (ea - RT_PTR(0) < RAM_SIZE || (ea & 0x7FFFFFFFu) - CODE_FN(g_scratch) < SCRATCH_SIZE || (ea & 0x1FFFFFFFu) - 0x1F801000u < 0x2000u) return;
+    const uint32_t f = rv_funcs[rv_function(pc)], key = ea < 0x1000 ? pc : f; /* (null: each place) */
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n < 2000) seen[n++] = key;
+    RT_LOG("%s %08X (function %08X, from %08X): %08X", ea < 0x1000 ? "NULL" : "STRICT", (unsigned)pc, (unsigned)f, (unsigned)guest_of(g_cpu.r[31]), (unsigned)ea);
+}
+/* and one whose top byte the game looks at (all of it by the interpreter: bench's --interp 80010000 80180000) */
+static int is_ptr(uint32_t v) { return v - RT_PTR(0) < RAM_SIZE || v - CODE_FN(g_scratch) < SCRATCH_SIZE; }
+static void strict_top(uint32_t pc, uint32_t w) {
+    static uint32_t seen[1000];
+    static int n;
+    const uint32_t a = g_cpu.r[W_RS(w)], b = g_cpu.r[W_RT(w)];
+    const int op = (int)W_OP(w), fn = (int)W_FN(w), pa = is_ptr(a), pb = is_ptr(b);
+    const char* what = NULL;
+    if (rv_ptr_site(pc) || !w) return;
+    if (op == 1 || op == 6 || op == 7) { if (pa) what = "SIGN"; }
+    else if (op == 43 && pb && ((a + (uint32_t)W_IMM(w)) & (RAM_SIZE - 1)) - 0x86824u < 0x20B0u) what = "LINK"; /* (the lists' heads) */
+    else if (op == 0 && (fn == 2 || fn == 3) && pb && W_SA(w) > 15) what = "SHIFT";
+    else if (op == 0 && fn == 0 && pb && W_SA(w)) what = "LEFT";
+    else if (op == 0 && fn >= 32 && fn <= 39 && fn != 34 && fn != 35 && (pa || pb)) {
+        const uint32_t o = pa ? b : a;
+        if (pa && pb ? fn != 36 : fn == 36 ? (o >> 24) != 0xFF : !(o & 0xFFFFFF) && o) what = fn == 36 ? "AND" : "TOP";
+    } else if (((op == 0 && (fn == 42 || fn == 43)) && pa != pb) || ((op == 10 || op == 11) && pa)) what = "LESS";
+    else if (op == 0 && fn >= 24 && fn <= 27 && (pa || pb)) what = "MULDIV";
+    if (!what) return;
+    for (int i = 0; i < n; i++) if (seen[i] == pc) return;
+    if (n < 1000) seen[n++] = pc;
+    RT_LOG("%s %08X (function %08X): %08X %08X", what, (unsigned)pc, (unsigned)rv_funcs[rv_function(pc)], (unsigned)a, (unsigned)b);
+}
+#else
+#define strict(pc, w, ea) ((void)0)
+#define strict_top(pc, w) ((void)0)
+#endif
 /* a load's or a COP move's result, or an ALU one's (into *v: 1), or its effect (0) */
 static int exec(uint32_t pc, uint32_t w, uint32_t* v) {
     uint32_t* const r = g_cpu.r;
     const uint32_t a = r[W_RS(w)], b = r[W_RT(w)], ea = a + (uint32_t)W_IMM(w);
+    strict(pc, w, ea);
+    strict_top(pc, w);
     switch (W_OP(w)) {
     case 0:
         switch (W_FN(w)) {
@@ -207,21 +264,27 @@ static int exec(uint32_t pc, uint32_t w, uint32_t* v) {
         case 26: DIV(a, b, &g_cpu.hi, &g_cpu.lo); return 0;
         case 27: DIVU(a, b, &g_cpu.hi, &g_cpu.lo); return 0;
         case 0: case 2: case 3: case 4: case 6: case 7: case 32: case 33: case 34: case 35: case 36: case 37: case 38:
-        case 39: case 42: case 43: *v = rv_alu(w, a, b); return 1;
+        case 39: case 42: case 43: {
+            const int p = rv_ptr_site(pc);
+            *v = rv_alu(w, p == P_TAG_RS ? a & 0xFFFFFF : a, p == P_TAG_RT ? b & 0xFFFFFF : b);
+            if (*v && p == P_POINTER) *v |= RV_PTR24;
+            return 1;
+        }
         }
         break;
-    case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15: *v = rv_alu(w, a, b); return 1;
+    case 8: case 9: case 10: case 11: case 12: case 13: case 14: *v = rv_alu(w, a, b); return 1;
+    case 15: *v = RV_RAW_LUI(pc, w) ? rv_alu(w, 0, 0) : rv_host(rv_alu(w, 0, 0)); return 1;
     case 32: *v = LB(ea); return 1;
     case 33: *v = LH(ea); return 1;
     case 34: *v = LWL(ea, b); return 1;
-    case 35: *v = LW(ea); return 1;
+    case 35: *v = LW(ea); if (rv_ptr_site(pc) == P_MARK) *v |= 0x80000000u; return 1;
     case 36: *v = LBU(ea); return 1;
     case 37: *v = LHU(ea); return 1;
     case 38: *v = LWR(ea, b); return 1;
     case 40: SB(ea, b); return 0;
     case 41: SH(ea, b); return 0;
     case 42: SWL(ea, b); return 0;
-    case 43: SW(ea, b); return 0;
+    case 43: SW(ea, rv_ptr_site(pc) == P_LINK ? b & 0xFFFFFF : b); return 0;
     case 46: SWR(ea, b); return 0;
     case 50: rt_gte_write(W_RT(w), LW(ea)); return 0;
     case 58: SW(ea, rt_gte_read(W_RT(w))); return 0;
@@ -326,7 +389,8 @@ static const void* interp(uint32_t pc) {
             continue;
         }
         /* a control transfer and its slot */
-        const uint32_t a = r[W_RS(w)], b = r[W_RT(w)];
+        const uint32_t a = rv_ptr_site(pc) == P_SIGN ? r[W_RS(w)] << 1 : r[W_RS(w)], b = r[W_RT(w)];
+        strict_top(pc, w);
         uint32_t t = 0;
         int taken = 1;
         switch (k) {
@@ -365,6 +429,19 @@ const void* rv_interp(uint32_t pc) {
 }
 
 /* ---- start ---- */
+/* Instructions of the game's that only make sense with the PlayStation's addresses, and what they are instead. The
+ * start: the heap's first address without its segment (sll, srl by 3), and the bytes up to 2 MB from it. */
+static const uint32_t patches[][2] = {
+    {0x8005E218, 0}, {0x8005E21C, 0}, {0x8005E228, 0x3C038020}, {0x8005E250, 0}, {0x8005E254, 0}, {0x8005E258, 0x3C038020},
+    {0x8002CB90, 0x3C040000}, /* (the packets' addresses given KSEG0's top bit, for a while) */
+};
+/* the pointers in data of the game's (guest addresses) */
+void rv_relocate(uint32_t from, uint32_t to) {
+    for (uint32_t a = from; a < to; a += 4) {
+        uint32_t* const p = (uint32_t*)(g_ram + (a & (RAM_SIZE - 1)));
+        if (*p - 0x80010000u < RAM_SIZE - 0x10000u && !listed(rv_numbers, RV_NUMBERS_N, a)) *p = RT_PTR(*p);
+    }
+}
 /* FMV.CPE, by the game's own file table (tools/recomp.py's disc_file) */
 static uint8_t* overlay(uint32_t* bytes) {
     enum { TABLE = 0x800715A0, FILE_SECTORS = 0x8007793C };
@@ -391,7 +468,12 @@ static uint8_t* overlay(uint32_t* bytes) {
 void rv_boot(void) {
     uint32_t n = 0;
     uint8_t* o = overlay(&n);
+    for (unsigned i = 0; i < sizeof patches / sizeof patches[0]; i++) *(uint32_t*)(g_ram + (patches[i][0] & (RAM_SIZE - 1))) = patches[i][1];
     if (!o) RT_LOG("no FMV.CPE on the disc: no movies");
     if (rv_translate(o, n)) rt_fatal("the game's code could not be translated");
     free(o);
+    /* (the code itself stays: the interpreter reads it) */
+    for (int k = 0; k < RV_DATA_IN_CODE_N; k++) if (rv_data_in_code[k][0] < 0x80160000u) rv_relocate(rv_data_in_code[k][0], rv_data_in_code[k][1]);
+    rv_relocate(rv_code[0][1], rv_code[1][0]);
+    rv_relocate(rv_code[1][1], 0x80086800u);
 }

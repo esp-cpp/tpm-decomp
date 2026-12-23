@@ -481,8 +481,8 @@ void rt_boot(const uint8_t* exe, uint32_t size) {
 #endif
     rt_bios_init();
     memset(&g_cpu, 0, sizeof g_cpu);
-    g_cpu.r[28] = gp0;
-    g_cpu.r[29] = s_addr ? s_addr + s_size : 0x801FFFF0u;
+    g_cpu.r[28] = RT_PTR(gp0);
+    g_cpu.r[29] = RT_PTR(s_addr ? s_addr + s_size : 0x801FFFF0u);
     g_cpu.r[30] = g_cpu.r[29];
     g_cpu.r[31] = 0xFFFFFFF0u; /* returning from main = a bug */
     g_cpu.budget = POLL_EDGES;

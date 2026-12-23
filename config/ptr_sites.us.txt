@@ -1,0 +1,162 @@
+# Where the game relies on a RAM address fitting 24 bits: it keeps something else in a word's top byte (a type, a
+# packet's length). With the host's pointers (recomp/rv) these instructions differ from the original's:
+#   pointer   its result is an address made of the low 24 bits of a word: the host's top byte goes over it (not over null)
+#   tag rs    a top byte goes over the address in that register (or rt): without the host's own
+#   sign      a branch: is the register an address (KSEG0's have the top bit) or a number (they do not)?
+#   mark      it loads an address whose top bit (KSEG0's) is cleared later on as a flag
+#   link      it stores an address as a packet's link: the low 24 bits
+0x80011400 pointer
+0x80011440 pointer
+0x800116C4 pointer
+0x800116F0 pointer
+0x8001CDA8 pointer
+0x8001CDCC pointer
+0x8001FAC8 pointer
+0x8001FC28 tag rs
+0x80021BC4 link
+0x8002248C tag rs
+0x800224B4 tag rs
+0x80022534 link
+0x80022690 tag rs
+0x800226F8 link
+0x800255C8 tag rs
+0x80025670 link
+0x8002583C link
+0x80025E24 tag rs
+0x80025E40 tag rs
+0x80025E8C tag rs
+0x80025EE0 tag rs
+0x80025F34 tag rs
+0x80025FE4 link
+0x800265BC link
+0x80026938 tag rs
+0x80026A08 tag rs
+0x80026AA4 tag rs
+0x80026B00 link
+0x80026F04 tag rs
+0x80026F20 tag rs
+0x80026F7C link
+0x80027360 tag rs
+0x800273A0 tag rs
+0x8002744C link
+0x800274A4 tag rs
+0x800274E4 tag rs
+0x8002752C tag rs
+0x80027560 tag rs
+0x800275A8 tag rs
+0x800275F0 tag rs
+0x80027638 tag rs
+0x800276F8 link
+0x8002771C tag rs
+0x80027760 tag rs
+0x800277A4 tag rs
+0x800277E8 tag rs
+0x80027888 link
+0x80029174 pointer
+0x80029AE0 pointer
+0x80029B38 pointer
+0x8002ABF0 pointer
+0x8002AC60 pointer
+0x8002AD28 pointer
+0x8002ADB4 pointer
+0x8002B140 pointer
+0x8002B16C pointer
+0x8002B620 pointer
+0x8002B77C pointer
+0x8002B7C4 pointer
+0x8002B808 pointer
+0x8002B850 pointer
+0x8002CCB8 pointer
+0x8002CED0 pointer
+0x8002D410 pointer
+0x8002F380 pointer
+0x8002F3B0 pointer
+0x8002F6A8 pointer
+0x8003411C pointer
+0x800342C0 pointer
+0x80039068 pointer
+0x800395FC pointer
+0x800399E8 pointer
+0x80044574 pointer
+0x800458AC pointer
+0x800459D8 pointer
+0x800477C8 pointer
+0x800479FC pointer
+0x80047C4C pointer
+0x80047FFC pointer
+0x80048058 pointer
+0x80048148 pointer
+0x80048774 pointer
+0x80048B3C pointer
+0x800491CC pointer
+0x80049FAC pointer
+0x8004A09C pointer
+0x8004A1F4 pointer
+0x8004A328 pointer
+0x8004AE04 pointer
+0x8004E458 pointer
+0x8004E9C8 link
+0x8004FD38 pointer
+0x8004FD74 pointer
+0x80050C14 pointer
+0x80051064 pointer
+0x800512B0 pointer
+0x800515D8 pointer
+0x80052D94 pointer
+0x80052DA4 pointer
+0x80053050 sign
+0x80053088 link
+0x800530BC sign
+0x8005321C mark
+0x800532AC sign
+0x800533D4 sign
+0x80053514 sign
+0x80053564 tag rt
+0x800535C8 tag rt
+0x800535FC tag rs
+0x80053624 pointer
+0x8005379C sign
+0x80053BA0 sign
+0x80053CF4 sign
+0x80053E04 sign
+0x80053E80 sign
+0x80053ED8 tag rt
+0x80053F00 pointer
+0x80053F1C pointer
+0x80053F2C pointer
+0x80053F58 pointer
+0x80053F8C tag rt
+0x80054054 sign
+0x800540A0 tag rt
+0x80054220 tag rt
+0x80054264 tag rt
+0x80054364 sign
+0x80054548 tag rt
+0x80056148 pointer
+0x800569DC pointer
+0x80056D6C pointer
+0x80056D94 pointer
+0x80056DAC link
+0x800590C8 pointer
+0x8005AA1C pointer
+0x8005B834 tag rt
+0x8005B874 tag rt
+0x8005BD54 tag rt
+0x8005C154 tag rt
+0x8005DB28 pointer
+0x8005DBE4 tag rt
+0x8005DDC4 tag rs
+0x8005DDDC tag rs
+0x8005DE04 tag rs
+0x8005DF78 pointer
+0x8005E034 tag rt
+0x8005E12C tag rs
+0x8005F8A4 pointer
+0x8005F8D4 pointer
+0x8005F904 pointer
+0x80083AC0 pointer
+0x80083D84 link
+0x80083EA0 link
+0x80084E60 link
+0x80085760 link
+0x80085818 link
