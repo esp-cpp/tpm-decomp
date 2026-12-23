@@ -16,13 +16,17 @@ if [ "$kind" = c ]; then
   [ -f "$GEN/recomp_table.c" ] || python3 "$D/tools/recomp.py" "$EXE" "$GEN" --files 16 --scratch-sites "$D/config/scratch_sites.us.txt" ${DISC:+--disc "$DISC"} $RECOMP_FLAGS
   CF="$CF -I$GEN"; srcs+=("$GEN"/recomp_*.c)
 else
-  CF="$CF -DRT_RV -I$R/rv -DRV_PAGE_ATTR=aligned(4096),section(\".hostram\")"; srcs+=("$R"/rv/*.c)
+  CF="$CF -DRT_RV -I$R/rv"; native=("$D"/src/*.c "$R"/rv/*.S); srcs+=("$R"/rv/*.c)
 fi
 objs=()
 for s in "${srcs[@]}"; do
   o=$O/$(basename "$s" .c).o; objs+=("$o")
   while [ $(jobs -rp | wc -l) -ge 8 ]; do sleep 0.05; done
   $CC $CF -c "$s" -o "$o" &
+done
+for s in "${native[@]}"; do # the decompiled functions (recomp/native.us.txt), and the game's names for them
+  o=$O/$(basename "${s%.*}").o; objs+=("$o")
+  $CC $ARCH -O2 -g -w -fno-strict-aliasing -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -Dmain=tpm_main -I"$D/include" -c "$s" -o "$o" &
 done
 $CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o"
 wait

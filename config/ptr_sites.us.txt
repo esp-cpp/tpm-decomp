@@ -3,7 +3,8 @@
 #   pointer   its result is an address made of the low 24 bits of a word: the host's top byte goes over it (not over null)
 #   tag rs    a top byte goes over the address in that register (or rt): without the host's own
 #   sign      a branch: is the register an address (KSEG0's have the top bit) or a number (they do not)?
-#   mark      it loads an address whose top bit (KSEG0's) is cleared later on as a flag
+#   mark      it loads or stores an address whose top bit (KSEG0's) is a flag: with it
+#   marked    an access through such an address: without it
 #   link      it stores an address as a packet's link: the low 24 bits
 0x80011400 pointer
 0x80011440 pointer
@@ -104,17 +105,30 @@
 0x800515D8 pointer
 0x80052D94 pointer
 0x80052DA4 pointer
+0x80052F04 marked
+0x80052F08 marked
+0x80052F0C marked
+0x80052F14 marked
 0x80053050 sign
 0x80053088 link
 0x800530BC sign
 0x8005321C mark
 0x800532AC sign
+0x80053324 marked
+0x80053328 marked
+0x800533C0 marked
 0x800533D4 sign
+0x800533E4 marked
+0x80053424 marked
+0x80053468 marked
+0x80053498 marked
 0x80053514 sign
 0x80053564 tag rt
 0x800535C8 tag rt
 0x800535FC tag rs
 0x80053624 pointer
+0x80053640 pointer
+0x80053670 marked
 0x8005379C sign
 0x80053BA0 sign
 0x80053CF4 sign
@@ -131,8 +145,17 @@
 0x80054220 tag rt
 0x80054264 tag rt
 0x80054364 sign
+0x800544C8 marked
 0x80054548 tag rt
+0x80054778 mark
+0x8005477C mark
+0x80054A9C mark
+0x80055620 marked
+0x80055624 marked
+0x80055628 marked
+0x8005562C marked
 0x80056148 pointer
+0x80056994 marked
 0x800569DC pointer
 0x80056D6C pointer
 0x80056D94 pointer

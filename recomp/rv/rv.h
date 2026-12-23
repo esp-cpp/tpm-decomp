@@ -11,6 +11,10 @@
 
 #include "recomp_rt.h"
 #include "rv_config_us.h"
+#ifdef RV_NO_NATIVE /* testing: all of the game translated (the same run as the C's, frame by frame) */
+#undef RV_NATIVE
+#define RV_NATIVE(X)
+#endif
 
 typedef struct {
     uint32_t lo, hi;      /* guest addresses */
@@ -25,20 +29,29 @@ extern void (*g_rv_enter)(const void* host); /* C into the code there, until it 
 
 /* translate (the executable is in g_ram; overlay: FMV.CPE or NULL). 0: done */
 int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes);
-/* where it goes (rv_mem.c): the code (721 KB), then a word for each instruction */
+/* where it goes (rv_mem.c): the code (586 KB), and a word for each instruction */
 #ifndef RV_CODE_BYTES
-#define RV_CODE_BYTES (768u << 10)
+#define RV_CODE_BYTES (640u << 10)
 #endif
 extern uint8_t g_rv_mem[];
+extern uint32_t g_rv_map[];
 
 typedef struct {
     uint32_t addr;
     void (*fn)(void);
     int wrap;             /* the original is called too */
+    int args;             /* decompiled C, with so many arguments; -1: the runtime's, by g_cpu */
+    int result, twice;
+#ifdef RV_CHECK
+    void (*check)(void);  /* (rv_rt.c) */
+#endif
     uint32_t thunk, orig; /* offsets of the code */
 } RvHle;
 extern RvHle g_rv_hle[];
 extern const unsigned g_rv_nhle;
+/* C's calls of the game's functions that are still translated: rv_syms_us.S has one of their name each, which comes here
+ * (x6: the offset of its code; the arguments where C puts them) */
+extern void (*g_rv_call)(void);
 
 /* the code with its own places for registers: gates lead in; its labels are for itself */
 #define RV_RG1_LO 0x80052618u
@@ -70,10 +83,11 @@ static inline uint32_t rv_guest(uint32_t t) { return t - RT_PTR(0) < RAM_SIZE ? 
 /* The game keeps pointers in 24 bits too, with a type or a length in the word's top byte. The instructions where that
  * shows are config/ptr_sites.us.txt's: what makes an address of 24 bits again puts RV_PTR24 over it, what adds a top
  * byte takes the host's away, and a branch that tells an address (KSEG0's are negative) from a number asks for bit 30.
- * One flag is KSEG0's top bit itself: it is put on where the address is loaded (accesses do without it).
- * RAM and the scratchpad are in the same 16 MB, the first 8 of them (a list's end has bit 23 set). */
+ * Some flags are KSEG0's top bit itself: it is put on where such an address is loaded or stored, and off for accesses.
+ * RAM and the scratchpad are in the same 16 MB, the first 8 of them (a list's end has bit 23 set), RAM in the first
+ * 4 (some of its addresses are kept in 22 bits). */
 #define RV_PTR24 (RT_PTR(0) & 0xFF000000u)
-enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK };
+enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK, P_MARKED };
 int rv_ptr_site(uint32_t pc);
 /* rv_rt.c, called by the code */
 void rv_cexec(uint32_t pc);              /* one instruction */

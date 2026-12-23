@@ -8,13 +8,11 @@
 #include "rt_internal.h"
 #include "rt_platform.h"
 
-#ifndef RV_PAGE_ATTR
-#define RV_PAGE_ATTR aligned(4096)
-#endif
-RvPage g_rv_page __attribute__((RV_PAGE_ATTR));
+RvPage g_rv_page __attribute__((aligned(4096)));
 RvSeg g_rv_seg[RV_SEGS];
 uint8_t *g_rv_lo, *g_rv_hi;
 void (*g_rv_enter)(const void* host);
+void (*g_rv_call)(void);
 
 /* ---- instructions ---- */
 int rv_info(uint32_t w, uint32_t* reads, uint32_t* writes) {
@@ -125,7 +123,8 @@ int rv_flag_live(uint32_t pc) { return listed(rv_flag_live_at, RV_FLAG_LIVE_AT_N
 int rv_ptr_site(uint32_t pc) {
     return listed(rv_ptr24_at, RV_PTR24_AT_N, pc) ? P_POINTER : listed(rv_tag_at, RV_TAG_AT_N, pc) ? P_TAG_RS :
            listed(rv_tag_at, RV_TAG_AT_N, pc + 1) ? P_TAG_RT : listed(rv_link_at, RV_LINK_AT_N, pc) ? P_LINK :
-           listed(rv_sign_at, RV_SIGN_AT_N, pc) ? P_SIGN : listed(rv_mark_at, RV_MARK_AT_N, pc) ? P_MARK : P_NONE;
+           listed(rv_sign_at, RV_SIGN_AT_N, pc) ? P_SIGN : listed(rv_mark_at, RV_MARK_AT_N, pc) ? P_MARK :
+           listed(rv_marked_at, RV_MARKED_AT_N, pc) ? P_MARKED : P_NONE;
 }
 
 /* ---- where the code is ---- */
@@ -181,9 +180,21 @@ const void* rv_indirect(uint32_t t, int rg) {
 #define X(a, name, wrap) void hle_##name(void);
 RV_HLE(X)
 #undef X
-#define X(a, name, wrap) {a, hle_##name, wrap, 0, 0},
-RvHle g_rv_hle[] = {RV_HLE(X)};
+#define X(a, name, args, result, twice) void name(void);
+RV_NATIVE(X)
 #undef X
+#define X(a, name, wrap) {a, hle_##name, wrap, -1},
+#ifndef RV_CHECK
+#define Y(a, name, args, result, twice) {a, name, 0, args, result, twice},
+#else
+#define Y(a, name, args, result, twice) {a, name, 1, args, result, twice, check_##name},
+static void checked(uint32_t a);
+#define Z(a, name, args, result, twice) static void check_##name(void) { checked(a); }
+RV_NATIVE(Z)
+#endif
+RvHle g_rv_hle[] = {RV_HLE(X) RV_NATIVE(Y)};
+#undef X
+#undef Y
 const unsigned g_rv_nhle = sizeof g_rv_hle / sizeof g_rv_hle[0];
 static void original(uint32_t a) {
     for (unsigned i = 0; i < g_rv_nhle; i++)
@@ -191,6 +202,58 @@ static void original(uint32_t a) {
 }
 void o_8006044C(void) { original(0x8006044Cu); }
 void o_80060D38(void) { original(0x80060D38u); }
+#ifdef RV_CHECK
+/* testing: each decompiled function and the translated one it replaces, one after the other from the same memory. What
+ * they leave behind has to be the same (the original's stays); below $sp, and in the arguments' places over it, nobody
+ * looks. RV_CHECK: so many calls of each, then every 64th */
+static void checked(uint32_t at) {
+    static uint32_t* mem[2]; /* before, and the C's */
+    static uint32_t calls[1000], bad[1000];
+    static int inside; /* (what it calls is not tested in there) */
+    int i = 0;
+    while (g_rv_hle[i].addr != at) i++;
+    const RvHle* const h = &g_rv_hle[i];
+    enum { W = (RAM_SIZE + SCRATCH_SIZE) / 4 };
+    if (inside) { g_rv_enter(g_rv_lo + h->orig); return; }
+    const uint32_t n = calls[i]++;
+    if (h->twice && bad[i] < 4 && (n < RV_CHECK || n % 64 == 0)) {
+        for (int k = 0; k < 2; k++) if (!mem[k]) mem[k] = malloc(4 * W);
+#define COPY(to, from, m, bytes) ((to) ? memcpy(mem[m], from, bytes) : memcpy(from, mem[m], bytes))
+#define ALL(to, m) (COPY(to, g_ram, m, RAM_SIZE), (to) ? memcpy(mem[m] + RAM_SIZE / 4, g_scratch, SCRATCH_SIZE) : memcpy(g_scratch, mem[m] + RAM_SIZE / 4, SCRATCH_SIZE))
+        const Cpu cpu = g_cpu;
+        const RtGte gte = g_gte;
+        ALL(1, 0);
+        inside = 1;
+        g_cpu.budget = 1 << 30; /* (no time passes: no interrupts) */
+        uint32_t a[8];
+        for (int k = 0; k < 8; k++) a[k] = k < 4 ? cpu.r[4 + k] : LW(cpu.r[29] + 4 * k);
+        const uint32_t v = ((uint32_t(*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))h->fn)(
+            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        ALL(1, 1);
+        ALL(0, 0);
+        g_cpu = cpu;
+        g_gte = gte;
+        g_cpu.budget = 1 << 30;
+        g_rv_enter(g_rv_lo + h->orig);
+        g_cpu.budget += cpu.budget - (1 << 30);
+        inside = 0;
+        const uint32_t sp = cpu.r[29] - RT_PTR(0);
+        int d = h->result && v != g_cpu.r[2];
+        if (d) RT_LOG("CHECK %08X, call %u: result %08X, the C's %08X", (unsigned)h->addr, (unsigned)n, (unsigned)g_cpu.r[2], (unsigned)v);
+        for (uint32_t k = 0; k < W && d < 6; k++) {
+            const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
+            if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - 0x4000)) continue;
+            d++;
+            RT_LOG("CHECK %08X, call %u: at %08X %08X, the C's %08X (before %08X)", (unsigned)h->addr, (unsigned)n,
+                   (unsigned)(k < RAM_SIZE / 4 ? 0x80000000u + 4 * k : 0x1F800000u + 4 * k - RAM_SIZE), (unsigned)now, (unsigned)mem[1][k], (unsigned)mem[0][k]);
+        }
+        bad[i] += d != 0;
+        if (n + 1 == RV_CHECK) RT_LOG("CHECK %08X: %u calls, %u differ", (unsigned)at, (unsigned)n + 1, (unsigned)bad[i]);
+        return;
+    }
+    g_rv_enter(g_rv_lo + h->orig);
+}
+#endif
 /* the movie player's decoder (rt_movie.c) */
 void f_80161C94(void) { rt_dispatch(0x80161C94u); }
 void f_80161CE0(void) { rt_dispatch(0x80161CE0u); }
@@ -284,7 +347,11 @@ static int exec(uint32_t pc, uint32_t w, uint32_t* v) {
     case 40: SB(ea, b); return 0;
     case 41: SH(ea, b); return 0;
     case 42: SWL(ea, b); return 0;
-    case 43: SW(ea, rv_ptr_site(pc) == P_LINK ? b & 0xFFFFFF : b); return 0;
+    case 43: {
+        const int p = rv_ptr_site(pc);
+        SW(ea, p == P_LINK ? b & 0xFFFFFF : p == P_MARK ? b | 0x80000000u : b);
+        return 0;
+    }
     case 46: SWR(ea, b); return 0;
     case 50: rt_gte_write(W_RT(w), LW(ea)); return 0;
     case 58: SW(ea, rt_gte_read(W_RT(w))); return 0;
@@ -435,8 +502,15 @@ static const uint32_t patches[][2] = {
     {0x8005E218, 0}, {0x8005E21C, 0}, {0x8005E228, 0x3C038020}, {0x8005E250, 0}, {0x8005E254, 0}, {0x8005E258, 0x3C038020},
     {0x8002CB90, 0x3C040000}, /* (the packets' addresses given KSEG0's top bit, for a while) */
 };
+/* FMV.CPE has been loaded */
+void rv_overlay_loaded(void) {
+    for (int i = 0; i < RV_OVERLAY_PTRS_N; i++) {
+        uint32_t* const p = (uint32_t*)(g_ram + (rv_overlay_ptrs[i] & (RAM_SIZE - 1)));
+        *p = rv_host(*p);
+    }
+}
 /* the pointers in data of the game's (guest addresses) */
-void rv_relocate(uint32_t from, uint32_t to) {
+static void rv_relocate(uint32_t from, uint32_t to) {
     for (uint32_t a = from; a < to; a += 4) {
         uint32_t* const p = (uint32_t*)(g_ram + (a & (RAM_SIZE - 1)));
         if (*p - 0x80010000u < RAM_SIZE - 0x10000u && !listed(rv_numbers, RV_NUMBERS_N, a)) *p = RT_PTR(*p);
@@ -466,6 +540,8 @@ static uint8_t* overlay(uint32_t* bytes) {
     }
 }
 void rv_boot(void) {
+    if ((RT_PTR(0) ^ CODE_FN(g_scratch)) >> 23 || RT_PTR(0) >> 22 & 3 || RT_PTR(0) >> 27 != 9)
+        rt_fatal("guest RAM at %08X, the scratchpad at %08X: not where the game's pointers can be", (unsigned)RT_PTR(0), (unsigned)CODE_FN(g_scratch));
     uint32_t n = 0;
     uint8_t* o = overlay(&n);
     for (unsigned i = 0; i < sizeof patches / sizeof patches[0]; i++) *(uint32_t*)(g_ram + (patches[i][0] & (RAM_SIZE - 1))) = patches[i][1];

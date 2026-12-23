@@ -43,7 +43,9 @@ const char* rt_where(void) {
     return "";
 #endif
 }
+#ifndef RT_RV
 RT_HOT uint8_t* g_ram;
+#endif
 #ifndef RT_RV
 uint8_t g_scratch[SCRATCH_SIZE] __attribute__((aligned(64)));
 #endif
@@ -417,8 +419,12 @@ void rv_boot(void); /* the game's code, from g_ram */
 uint32_t gpu_mem_bytes(int* count);
 size_t Psyz_SpuStateSize(void);
 uint32_t rt_mem_bytes(int* count) {
-    *count = 1;
-    uint32_t n = RAM_ALLOC + gpu_mem_bytes(count) + mdec_mem_bytes(count);
+    *count = 0;
+    uint32_t n = gpu_mem_bytes(count) + mdec_mem_bytes(count);
+#ifndef RT_RV
+    n += RAM_ALLOC;
+    *count += 1;
+#endif
 #ifdef ESP_PLATFORM
     n += (uint32_t)Psyz_SpuStateSize();
     *count += 1;
@@ -445,8 +451,10 @@ int rt_exe_ok(const uint8_t* exe, uint32_t size) {
 
 void rt_shutdown(void) {
     hw_free();
+#ifndef RT_RV
     plat_free(g_ram);
     g_ram = NULL;
+#endif
 }
 
 void rt_boot(const uint8_t* exe, uint32_t size) {
@@ -459,8 +467,11 @@ void rt_boot(const uint8_t* exe, uint32_t size) {
     memcpy(&t_size, exe + 0x1C, 4);
     memcpy(&s_addr, exe + 0x30, 4);
     memcpy(&s_size, exe + 0x34, 4);
+#ifndef RT_RV
     if (!g_ram) g_ram = (uint8_t*)plat_alloc(RAM_ALLOC);
-    if (!g_ram || !gpu_alloc()) rt_fatal("no memory for guest RAM / VRAM");
+    if (!g_ram) rt_fatal("no memory for guest RAM");
+#endif
+    if (!gpu_alloc()) rt_fatal("no memory for VRAM");
     memset(g_ram, 0, RAM_ALLOC);
     memset(g_scratch, 0, sizeof g_scratch);
     exit_requested = pause_requested = 0;

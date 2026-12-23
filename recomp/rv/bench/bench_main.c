@@ -82,6 +82,7 @@ void rt_trace_call(uint32_t a) {
 /* --snap FILE FROM: guest RAM and the scratchpad with each line from a frame on (ramdiff.py); --polls FROM TO N: at every
  * Nth poll between two times instead */
 static FILE* snap;
+static uint32_t watch, watch_was; /* --watch ADDR: when a word changes (at the next poll) */
 static uint32_t snap_from, snap_n, snap_every;
 static uint64_t snap_t0, snap_t1;
 static void snapshot(uint32_t n) {
@@ -102,6 +103,11 @@ void __wrap_rt_poll(void) {
 #ifdef RV_COUNT
     const uint64_t i0 = instret() - (g_rt_prof.gpu + g_rt_prof.spu + g_rt_prof.cd);
 #endif
+    if (watch) {
+        const uint32_t v = LW(watch);
+        if (v != watch_was) printf("WATCH %08x: %08x now %llu\n", (unsigned)watch, (unsigned)v, (unsigned long long)g_now);
+        watch_was = v;
+    }
     if (snap && snap_every && g_now >= snap_t0) {
         if (snap_n++ % snap_every == 0) snapshot(snap_n - 1);
         if (g_now >= snap_t1) { fclose(snap); exit(0); }
@@ -136,31 +142,12 @@ int plat_read_sector(uint32_t lba, uint8_t* out) {
     return fread(out, 1, 2352, disc) == 2352 ? 0 : -1;
 }
 uint32_t plat_disc_sectors(void) { return disc_sectors; }
-/* The guest's memory where the board has it, at 0x4A200000 (its pointers are the host's: rv.h): the RAM of a PCI test
- * device (run.sh) put there. And nothing at the guest's own addresses: an access there traps. */
-static void board_memory(void) {
-    for (uint32_t d = 0; d < 32; d++) {
-        volatile uint32_t* const c = (volatile uint32_t*)(0x30000000u + (d << 15));
-        if (c[0] != 0x00051B36u) continue;
-        c[6] = 0x48000000u;
-        c[7] = 0;
-        c[1] |= 2;
-        __asm__ volatile("csrw pmpaddr0, %0; csrw pmpaddr1, %1; csrw pmpcfg0, %2" : : /* no access: 256 MB, 16 MB */
-                         "r"(0x80000000u >> 2 | 0x1FFFFFFu), "r"(0x1FFFFFu), "r"(0x9898u));
-        return;
-    }
-    printf("no memory device\n");
-    exit(1);
-}
 void* plat_alloc(uint32_t size) {
-#ifdef RT_RV
-    if (size == RAM_ALLOC) return (void*)0x4A200000u;
-#endif
     void* p = aligned_alloc(4096, (size + 4095) & ~4095u);
     if (p) memset(p, 0, size);
     return p;
 }
-void plat_free(void* p) { if ((uintptr_t)p != 0x4A200000u) free(p); }
+void plat_free(void* p) { free(p); }
 void plat_sleep_us(uint32_t us) { (void)us; }
 void plat_gpu_kick(void) {}
 void plat_gpu_idle(void) {}
@@ -250,7 +237,9 @@ void plat_code_sync(void* code, uint32_t bytes) {
 
 int main(void) {
 #ifdef RT_RV
-    board_memory();
+    /* nothing at the PlayStation's addresses (256 MB, 16 MB): an access there traps, as on the board */
+    __asm__ volatile("csrw pmpaddr0, %0; csrw pmpaddr1, %1; csrw pmpcfg0, %2" : :
+                     "r"(0x80000000u >> 2 | 0x1FFFFFFu), "r"(0x1FFFFFu), "r"(0x9898u));
 #endif
     static char buf[8192];
     char* a[300];
@@ -268,6 +257,7 @@ int main(void) {
         else if (!strcmp(a[i], "--vram")) vram_file = a[++i];
         else if (!strcmp(a[i], "--movies")) rt_set_movies(1);
         else if (!strcmp(a[i], "--snap") && i + 2 < n) { snap = fopen(a[i + 1], "wb"); snap_from = (uint32_t)atoi(a[i + 2]); i += 2; }
+        else if (!strcmp(a[i], "--watch")) watch = strtoul(a[++i], NULL, 16);
         else if (!strcmp(a[i], "--polls") && i + 3 < n) {
             snap_t0 = strtoull(a[i + 1], NULL, 0);
             snap_t1 = strtoull(a[i + 2], NULL, 0);

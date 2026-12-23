@@ -1,5 +1,6 @@
 #include "common.h"
 #include "file.h"
+#include "snd.h"
 
 /* not yet named */
 void func_80060F58(void);
@@ -145,17 +146,75 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_80012580);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_800125DC);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_800126A8);
+#else
+/* PSY-Q's, as far as the game uses it */
+typedef struct {
+    s16 left, right;
+} SpuVolume;
+typedef struct {
+    /* 0x00 */ u32 voice; /* a bit for each */
+    /* 0x04 */ u32 mask;  /* which of these are set */
+    /* 0x08 */ SpuVolume volume;
+    /* 0x0C */ s32 unkC[13];
+} SpuVoiceAttr;
+#define SPU_VOICE_VOLL 1
+#define SPU_VOICE_VOLR 2
+void SpuSetVoiceAttr(SpuVoiceAttr* attr);
+extern SpuVoiceAttr D_80096A4C;
+extern u8 D_80077B36; /* sound on */
+void func_800126A8(s32 voice, SpuVolume* volume) {
+    D_80096A4C.voice = 1 << voice;
+    D_80096A4C.mask = SPU_VOICE_VOLL | SPU_VOICE_VOLR;
+    if (D_80077B36 == 0) {
+        D_80096A4C.volume.left = 0;
+        D_80096A4C.volume.right = 0;
+    } else {
+        D_80096A4C.volume.left = volume->left;
+        D_80096A4C.volume.right = volume->right;
+    }
+    SpuSetVoiceAttr(&D_80096A4C);
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8001271C);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80012778);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_800127D0);
+#else
+void SpuSetKey(s32 on, u32 voices);
+void func_80065C48(u8* status); /* (SpuGetAllKeysStatus, it seems: 1 is on) */
+/* these voices off, and those that are done and still on */
+void func_800127D0(u32 voices) {
+    u8 status[24];
+    u32 bit;
+    u16 i;
+    func_80065C48(status);
+    for (i = 5, bit = 1 << 5; i < 24; i++, bit <<= 1) {
+        if ((D_80098CB8 & bit) && status[i] == 1) {
+            voices |= bit;
+            D_80098CB8 &= ~bit;
+        }
+    }
+    if (voices != 0) {
+        SpuSetKey(0, voices);
+    }
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80012864);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8001289C);
+#else
+/* is the voice done? */
+s32 func_8001289C(s32 voice) {
+    return D_80098CB8 & (1 << voice);
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_800128B4);
 
@@ -229,7 +288,20 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_80014678);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80014750);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8001480C);
+#else
+extern s32 D_800A2EA4[3];
+void func_8001359C(void);
+s32 func_8001480C(void) {
+    s32 all = 0;
+    func_8001359C();
+    if (D_800A2EA4[0] == 2 && D_800A2EA4[1] == 2) {
+        all = D_800A2EA4[2] == 2;
+    }
+    return all;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80014864);
 
@@ -267,7 +339,45 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8001576C);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8001597C);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80015B10);
+#else
+typedef struct {
+    s16 unk0, unk2;
+    u8 unk4, unk5, unk6;
+    u8 width;
+} Glyph;
+extern Glyph D_800B2F3C[];
+extern u8 D_8007858C[]; /* characters to glyphs */
+extern s16 D_800B3C14;  /* the characters of the last one measured */
+/* how wide a line of text is (it ends at 0 or 1) */
+s32 func_80015B10(s32 font, u8* text) {
+    s32 n = 0;
+    s32 width;
+    if (text == NULL) {
+        return 0;
+    }
+    width = 0;
+    while (*text > 1) {
+        switch (*text) {
+        case 9:
+        case 10:
+        case 13:
+        case 32:
+        case 160:
+            width += 4;
+            break;
+        default:
+            width += D_800B2F3C[D_8007858C[*text] + font].width + 1;
+            break;
+        }
+        text++;
+        n++;
+    }
+    D_800B3C14 = n;
+    return width;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80015BE8);
 
@@ -559,7 +669,25 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8002135C);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80021378);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002138C);
+#else
+typedef struct {
+    s32 id;
+    s32 unk4[12];
+} Unk800B546C; /* size = 0x34 */
+extern Unk800B546C D_800B546C[16];
+extern u32 D_800B57AC; /* a bit for each that is used */
+s32 func_8002138C(s32 id) {
+    s32 i;
+    for (i = 0; i < 16; i++) {
+        if ((D_800B57AC & (1 << i)) && D_800B546C[i].id == id) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_800213E8);
 
@@ -791,7 +919,89 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_80029FC4);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002A1A0);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002A37C);
+#else
+/* An animation's sounds: what is to start or stop at a key it has just passed. */
+typedef struct {
+    /* 0x00 */ s32 key;
+    /* 0x04 */ s32 what;  /* 1: stop, 2: start */
+    /* 0x08 */ s32 sound[2];
+    /* 0x10 */ s32 flags;
+    /* 0x14 */ s32 unk14[2];
+} AnimSound; /* size = 0x1C */
+typedef struct {
+    /* 0x00 */ s32 unk0[5];
+    /* 0x14 */ s32 count;
+    /* 0x18 */ s32 unk18;
+    /* 0x1C */ AnimSound* sounds;
+    /* 0x20 */ s32 anim;
+} AnimSounds; /* size = 0x24 */
+typedef struct {
+    /* 0x00 */ s16 flags;
+    /* 0x02 */ s16 unk2;
+    /* 0x04 */ s16 blend; /* 0..0x1000 */
+    /* 0x06 */ u8 speed;
+    /* 0x07 */ u8 unk7[0x1D];
+    /* 0x24 */ s32 time; /* in keys, 20.12 */
+    /* 0x28 */ s32 unk28;
+    /* 0x2C */ s32 anim;
+    /* 0x30 */ s16 unk30;
+    /* 0x32 */ s16 blendSpeed;
+} AnimTrack; /* size = 0x34 */
+typedef struct {
+    /* 0x00 */ s32 unk0;
+    /* 0x04 */ s32 unk4;
+    /* 0x08 */ AnimTrack tracks[1];
+} AnimState;
+typedef struct {
+    /* 0x00 */ s32 unk0;
+    /* 0x04 */ AnimState* anim;
+    /* 0x08 */ s32 unk8[2];
+    /* 0x10 */ s32 flags;
+} Unk8002A37C_0;
+typedef struct {
+    /* 0x00 */ u8 unk0[0x3A];
+    /* 0x3A */ s16 count;
+    /* 0x3C */ AnimSounds* sounds;
+} Unk8002A37C_4;
+typedef struct {
+    /* 0x00 */ Unk8002A37C_0* unk0;
+    /* 0x04 */ Unk8002A37C_4* unk4;
+    /* 0x08 */ s16 unk8[5];
+    /* 0x12 */ s16 channel; /* the sound that plays; -1: none */
+    /* 0x14 */ s16 unk14[6];
+    /* 0x20 */ s16 at[4];
+} Unk8002A37C;
+void func_8002E5E0(s32* sound, s16* owner, s16* at);
+void func_8002A37C(Unk8002A37C* obj, s32 n, s32 step) {
+    AnimTrack* track = &obj->unk0->anim->tracks[n];
+    s32 anim = track->anim;
+    s32 i, k;
+    for (i = 0; i < obj->unk4->count; i++) {
+        AnimSounds* list = &obj->unk4->sounds[i];
+        if (list->anim == anim && list->count > 0) {
+            s32 from = track->time - step;
+            AnimSound* s = list->sounds;
+            for (k = 0; k < list->count; k++, s++) {
+                s32 key = s->key << 12;
+                if (key < track->time && key >= from) {
+                    if (s->what & 2) {
+                        s16* owner = (s->flags & 0x10) ? &obj->channel : NULL;
+                        if (obj->unk0->flags >= 0) {
+                            func_8002E5E0(s->sound, owner, obj->at);
+                        }
+                    }
+                    if ((s->what & 1) && obj->channel >= 0) {
+                        func_8002E3C8(obj->channel);
+                    }
+                }
+            }
+            return;
+        }
+    }
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002A510);
 
@@ -895,7 +1105,26 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8002DB34);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002DB98);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002DBD8);
+#else
+extern s32 D_8007A0EC;
+void func_8002E658(void);
+void func_8002EA8C(void);
+void func_8002E68C(s32 voice);
+/* the sounds, each frame (the first six voices are the music's) */
+s32 func_8002DBD8(void) {
+    s32 i;
+    if (D_8007A0EC == 1) {
+        func_8002E658();
+        func_8002EA8C();
+    }
+    for (i = 6; i < 24; i++) {
+        func_8002E68C(i);
+    }
+    return 0;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002DC30);
 
@@ -915,7 +1144,21 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E0E0);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E3C8);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E42C);
+#else
+/* the channel is free */
+void func_8002E42C(SndChannel* ch) {
+    if (ch->owner != NULL) {
+        *ch->owner = -1;
+        ch->owner = NULL;
+    }
+    ch->id = -1;
+    ch->source = NULL;
+    ch->flags = 0x80000;
+    ch->distance = 0;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E460);
 
@@ -925,15 +1168,73 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E4F0);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E5E0);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E658);
+#else
+void func_8002E658(void) {
+    D_800B7024.x = D_800B7024.source[0];
+    D_800B7024.y = D_800B7024.source[1];
+    D_800B7024.z = D_800B7024.source[2];
+}
+#endif
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E68C);
+#else
+void func_8002E68C(s32 voice) {
+    switch (func_8002E984(voice)) {
+    case 4:
+        func_8002E718(voice, 0);
+        break;
+    case 2:
+        if (D_800B70C0[voice].id != -1) {
+            func_8002E42C(&D_800B70C0[voice]);
+        }
+        break;
+    }
+}
+#endif
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E718);
+#else
+/* where the sound is now, and how loud; 1: too far away, it is stopped */
+s32 func_8002E718(s32 voice, s32 moved) {
+    s32 dx, dy;
+    u32 range;
+    if (D_800B70C0[voice].source != NULL) {
+        if (!(D_800B70C0[voice].flags & SND_FIXED) || moved) {
+            D_800B70C0[voice].x = D_800B70C0[voice].source[0];
+            D_800B70C0[voice].y = D_800B70C0[voice].source[1];
+            D_800B70C0[voice].z = D_800B70C0[voice].source[2];
+        }
+        dx = D_800B70C0[voice].x - D_800B7024.x;
+        dy = D_800B70C0[voice].y - D_800B7024.y;
+        range = D_800B70C0[voice].range;
+        D_800B70C0[voice].distance = SquareRoot0(dx * dx + dy * dy);
+        if (range < D_800B70C0[voice].distance) {
+            func_8002E3C8(voice);
+            return 1;
+        }
+    }
+    func_8002E88C(voice, &D_800B70C0[voice].x, &D_800B7024.x);
+    return 0;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E88C);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E984);
+#else
+/* what a channel is at: 2 it plays, 4 its voice is done, 8 done and it goes on */
+s32 func_8002E984(s32 voice) {
+    if (!func_8001289C(voice)) {
+        return 2;
+    }
+    return (D_800B70C0[voice].flags & SND_LOOPS) ? 8 : 4;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8002E9EC);
 
@@ -987,7 +1288,42 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8002FFC8);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80030004);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80030228);
+#else
+void func_80030004(AnimState* anim, s32 n, s32 step);
+void func_8002FE68(AnimState* anim, s32 n);
+/* one of an animation's tracks goes on by a frame's time, and blends in or out; the step it made */
+s32 func_80030228(AnimState* anim, s32 time, s32 n, s32 step) {
+    AnimTrack* track = &anim->tracks[n];
+    if (anim->unk0 != 0 || track->flags == 0) {
+        return 0;
+    }
+    if (!(track->flags & 0x10)) {
+        if (step == 0) {
+            step = time * track->speed * 2;
+        }
+        func_80030004(anim, n, step);
+    }
+    if (track->flags & 4) {
+        track->blend += (time * track->blendSpeed) >> 8;
+        if (track->blend >= 0x1000) {
+            track->blend = 0x1000;
+            track->flags &= ~4;
+        }
+    } else if (track->flags & 8) {
+        track->blend -= (time * track->blendSpeed) >> 8;
+        if (track->blend <= 0) {
+            if (track->flags & 0x100) {
+                track->flags = (track->flags & ~8) | 0x10;
+            } else {
+                func_8002FE68(anim, n);
+            }
+        }
+    }
+    return step;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8003039C);
 
@@ -1225,7 +1561,27 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_80042D40);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80042DF0);
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80042E0C);
+#else
+typedef struct {
+    /* 0x000 */ s32 unk0[3];
+    /* 0x00C */ s32 unkC;
+    /* 0x010 */ s32 unk10[20];
+    /* 0x060 */ s32* state;
+    /* 0x064 */ s32 unk64[119];
+    /* 0x240 */ s32 unk240;
+} Unk8007A7A8;
+extern Unk8007A7A8* D_8007A7A8;
+extern s32 D_8007A9B0[];
+extern s32 D_8007A90C[];
+s32 func_80042E0C(void) {
+    if (D_8007A7A8->state == D_8007A9B0 || (D_8007A7A8->state == D_8007A90C && D_8007A7A8->unk240 == 2)) {
+        return 0;
+    }
+    return D_8007A7A8->unkC;
+}
+#endif
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_80042E58);
 
@@ -1559,7 +1915,24 @@ INCLUDE_ASM("asm/us/nonmatchings/game", func_8004E498);
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8004E4F8);
 
-INCLUDE_ASM("asm/us/nonmatchings/game", func_8004E50C);
+/* the next one of a list (what follows its link), NULL at the end; then it starts again */
+typedef struct ListNode {
+    struct ListNode* next;
+} ListNode;
+typedef struct {
+    /* 0x00 */ s32 unk0;
+    /* 0x04 */ ListNode* first;
+    /* 0x08 */ ListNode* at;
+} List;
+void* func_8004E50C(List* list) {
+    ListNode* n = list->at;
+    if (n != NULL) {
+        list->at = n->next;
+        return n + 1;
+    }
+    list->at = list->first;
+    return NULL;
+}
 
 INCLUDE_ASM("asm/us/nonmatchings/game", func_8004E53C);
 

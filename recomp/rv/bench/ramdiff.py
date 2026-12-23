@@ -35,6 +35,8 @@ def same(x, y, ram, scr):
         return "" # (marked by its top bit)
     if x & 0xFF == y & 0xFF and (y >> 8) in ((x >> 8) + (ram & 0xFFFFFF), (x >> 8) - 0x800000 + (scr & 0xFFFFFF)):
         return "" # (24 bits, and a byte below)
+    if any(x & (1 << k) - 1 == y & (1 << k) - 1 and (y - x) & 0xFFFFFFFF == ram << k & 0xFFFFFFFF for k in (9, 10, 11)):
+        return "" # (what is left of one shifted up)
     return "the tag" if low else "differs"
 
 

@@ -28,7 +28,9 @@ extern Cpu g_cpu;
 #define SCRATCH_SIZE 0x400u
 /* the generated code sees the pointer as const (it is set before any of
  * that runs): GCC need not reload it after every store */
-#ifdef RT_RAM_OWNER
+#ifdef RT_RV
+extern uint8_t g_ram[RAM_SIZE]; /* (rv/rv_mem.c) */
+#elif defined(RT_RAM_OWNER)
 extern uint8_t* g_ram;
 #else
 extern uint8_t* const g_ram;
@@ -99,10 +101,6 @@ RT_ACCESS int32_t ram_off(uint32_t a) {
 RT_ACCESS uint32_t scr_off(uint32_t a) { return a - 0x1F800000u; }
 /* the rest: the scratchpad's mirrors and I/O */
 RT_ACCESS int32_t scr_off_any(uint32_t a) {
-#ifdef RT_RV /* (hand-written code marks pointers with the top bit) */
-    const uint32_t s = (a & 0x7FFFFFFFu) - (uint32_t)(uintptr_t)g_scratch;
-    if (s < SCRATCH_SIZE) return (int32_t)s;
-#endif
     uint32_t p = a & 0x1FFFFFFFu;
     if ((p & 0xFFFFFC00u) == 0x1F800000u) return (int32_t)(p & 0x3FFu);
     return -1;
@@ -130,6 +128,31 @@ void rt_site(uint32_t pc, uint32_t a);
 
 #define RT_LOADS(X) X(W, 4, uint32_t, RAM32, SCR32, ) X(HU, 2, uint32_t, RAM16, SCR16, ) \
     X(BU, 1, uint32_t, RAM8, SCR8, )
+#ifdef RT_RV
+#define RT_U4 uint32_t
+#define RT_U2 uint16_t
+#define RT_U1 uint8_t
+/* (the runtime's and the interpreter's: any address the game may have, those of C's variables too) */
+RT_ACCESS void* rt_at(uint32_t a) {
+    if (RT_LIKELY((a & 0x7FFFFFFFu) >> 27 == 9)) return (void*)(uintptr_t)(a & 0x7FFFFFFFu); /* 0x48000000... */
+    if ((a & 0x1FFFFFFFu) < 0x800000u) return g_ram + (a & (RAM_SIZE - 1));
+    if ((a & 0x1FFFFC00u) == 0x1F800000u) return g_scratch + (a & 0x3FFu);
+    return NULL;
+}
+#define RT_LOAD_FNS(S, N, T, RAMACC, SCRACC, _)                                   \
+    RT_ACCESS uint32_t L##S(uint32_t a) {                                         \
+        const RT_U##N* p = (const RT_U##N*)rt_at(a);                              \
+        return RT_LIKELY(p != NULL) ? *p : mem_read_slow(a, N) & (N == 4 ? 0xFFFFFFFFu : (1u << (N * 8)) - 1); \
+    }                                                                             \
+    RT_ACCESS uint32_t L##S##s(uint32_t a) { return L##S(a); }
+#define RT_STORE_FNS(SZ, N, T, RAMACC, SCRACC)                                     \
+    RT_ACCESS void S##SZ(uint32_t a, uint32_t v) {                                 \
+        T* p = (T*)rt_at(a);                                                      \
+        if (RT_LIKELY(p != NULL)) *p = (T)v;                                      \
+        else mem_write_slow(a, N == 4 ? v : v & ((1u << (N * 8)) - 1), N);         \
+    }                                                                             \
+    RT_ACCESS void S##SZ##s(uint32_t a, uint32_t v) { S##SZ(a, v); }
+#else
 #define RT_LOAD_FNS(S, N, T, RAMACC, SCRACC, _)                                   \
     RT_ACCESS uint32_t L##S(uint32_t a) {                                         \
         int32_t o = ram_off(a);                                                   \
@@ -143,6 +166,7 @@ void rt_site(uint32_t pc, uint32_t a);
         if (RT_LIKELY(s < SCRATCH_SIZE)) return SCRACC(s);                        \
         return L##S(a);                                                           \
     }
+#endif
 RT_LOADS(RT_LOAD_FNS)
 RT_ACCESS uint32_t LH(uint32_t a) { return (uint32_t)(int32_t)(int16_t)LHU(a); }
 RT_ACCESS uint32_t LB(uint32_t a) { return (uint32_t)(int32_t)(int8_t)LBU(a); }
@@ -151,6 +175,7 @@ RT_ACCESS uint32_t LBs(uint32_t a) { return (uint32_t)(int32_t)(int8_t)LBUs(a); 
 
 #define RT_STORES(X) X(W, 4, uint32_t, RAM32, SCR32) X(H, 2, uint16_t, RAM16, SCR16) \
     X(B, 1, uint8_t, RAM8, SCR8)
+#ifndef RT_RV
 #define RT_STORE_FNS(SZ, N, T, RAMACC, SCRACC)                                     \
     RT_ACCESS void S##SZ(uint32_t a, uint32_t v) {                                 \
         WATCH(a, v, N);                                                           \
@@ -165,6 +190,7 @@ RT_ACCESS uint32_t LBs(uint32_t a) { return (uint32_t)(int32_t)(int8_t)LBUs(a); 
         if (RT_LIKELY(s < SCRATCH_SIZE)) { SCRACC(s) = (T)v; return; }            \
         S##SZ(a, v);                                                               \
     }
+#endif
 RT_STORES(RT_STORE_FNS)
 
 /* And the sites the recompiler proved always reach the scratchpad (its

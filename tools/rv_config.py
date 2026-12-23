@@ -108,7 +108,6 @@ def main():
     table("rv_funcs", {f.start for f in funcs}, "function starts")
     table("rv_labels", {t for t in taken | ents | fstarts if t in insns}, "code reached through pointers")
     table("rv_io", hard, "accesses to the hardware's registers")
-    table("rv_scratch", R.SCRATCH_SITES | more, "accesses that mostly go to the scratchpad")
     table("rv_known", known, "accesses that always go to the scratchpad")
     print("/* registers that always hold a scratchpad address at a label: the label, the register << 16 | the offset */")
     print("static const uint32_t rv_facts[][2] = {")
@@ -123,9 +122,14 @@ def main():
     table("rv_tag_at", [int(w[0], 16) | (w[2] == "rt") for w in sites if w[1:2] == ["tag"]],
           "a top byte put over an address (+ 1: the one in rt)")
     table("rv_sign_at", [int(w[0], 16) for w in sites if w[1:] == ["sign"]], "an address told from a number by its sign")
-    table("rv_mark_at", [int(w[0], 16) for w in sites if w[1:] == ["mark"]], "loads of an address whose top bit is a flag")
+    table("rv_mark_at", [int(w[0], 16) for w in sites if w[1:] == ["mark"]], "addresses loaded or stored with the top bit on")
+    table("rv_marked_at", [int(w[0], 16) for w in sites if w[1:] == ["marked"]], "accesses through such a one")
     table("rv_link_at", [int(w[0], 16) for w in sites if w[1:] == ["link"]], "addresses stored in 24 bits")
     table("rv_numbers", NUMBERS, "words of the data that look like pointers and are numbers")
+    ram = range(0x80010000, 0x80200000, 4)
+    table("rv_overlay_ptrs", [b + k for b, d in prog.segments[1:] for k in range(0, len(d) - 3, 4)
+                              if b + k not in insns.reach and int.from_bytes(d[k:k + 4], "little") in ram],
+          "pointers in the overlay's data")
     hle = []
     for line in open(R.HLE_FILE):
         w = line.split("#")[0].split()
@@ -133,6 +137,10 @@ def main():
             hle.append((int(w[0], 0), w[1], "wrap" in w[2:]))
     print("/* functions replaced by the runtime's (hle.us.txt): X(address, name, the original is called too) */")
     print("#define RV_HLE(X) \\\n    " + " \\\n    ".join("X(0x%08X, %s, %d)" % h for h in sorted(hle)))
+    native = [l.split("#")[0].split() for l in open(os.path.join(R.ROOT, "recomp", "native.us.txt"))]
+    print("/* decompiled functions (native.us.txt): X(address, name, arguments, a result, may run twice) */")
+    print("#define RV_NATIVE(X) \\\n    " + " \\\n    ".join(
+        "X(%s, %s, %s, %d, %d)" % (w[0], w[1], w[2], "v" not in w[3:], "hw" not in w[3:]) for w in sorted(filter(None, native))))
 
 
 if __name__ == "__main__":
