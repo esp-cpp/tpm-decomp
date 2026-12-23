@@ -3,7 +3,22 @@
 #include "snd.h"
 #include "game.h"
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/heap", func_80011CA4);
+#else
+/* The small heap: blocks one after the other, each with its length and the last one's (in 4 bytes, 0x8000: in use). */
+typedef struct {
+    s16 size, before;
+} HeapBlock;
+#define HEAP_WORDS 14336
+#define HEAP_USED 0x8000
+extern HeapBlock D_80088A4C[HEAP_WORDS];
+/* one free block */
+void func_80011CA4(void) {
+    D_80088A4C[0].size = HEAP_WORDS;
+    D_80088A4C[0].before = 0;
+}
+#endif
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/heap", func_80011CB4);
@@ -20,13 +35,6 @@ void* func_80011CB4(s32 size) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/heap", func_80011CFC);
 #else
-/* The small heap: blocks one after the other, each with its length and the last one's (in 4 bytes, 0x8000: in use). */
-typedef struct {
-    s16 size, before;
-} HeapBlock;
-#define HEAP_WORDS 14336
-#define HEAP_USED 0x8000
-extern HeapBlock D_80088A4C[HEAP_WORDS];
 /* the first that is big enough; NULL: none */
 void* func_80011CFC(s32 bytes) {
     s32 at = 0;

@@ -52,7 +52,7 @@ void hle_vblank(void) {
  * the board's game thread was this loop). */
 void o_80060D38(void); /* the recompiled VSync */
 void hle_VSync(void) {
-    /* the frame limiter (0x800110F8), and libcd's wait for a command to
+    /* the frame limiter (0x800110F8; as C it says WAITS()), and libcd's wait for a command to
      * finish (0x8006DB58, which the loader calls in a loop: 8000 turns a
      * frame, the level load took 25 s on the board instead of 7): the step
      * stops at the first interrupt, the CD's included. Not the other libcd

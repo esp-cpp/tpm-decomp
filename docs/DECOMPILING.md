@@ -57,6 +57,15 @@ Pointers are the host's addresses, and work in C as they are. What needs care
 - `p & 0xFFFFFF`: an address kept in 24 bits: `ADDR24(word)` (null stays null).
 - `p & 0xFFFFFF | n << 24`: a word of a packet list: `TAG(n, p)`.
 - `SPAD(0x10)`, `0x1F800010`: the scratchpad: `SCRATCH(0x10)`.
+- A loop that waits for an interrupt (`VSync(-1)`, the disc, the controller):
+  `WAITS()` in it. Time passes with the rounds of translated loops, not of C's,
+  and such a loop would never end.
+- A local variable whose address is still used when the function is over (a
+  command of the drive's, a sound that follows something): `KEPT`.
+- The C library's names (`memcpy`, `strcmp`, `sprintf`...) are the host's.
+  An assignment of a large structure is a call of `memcpy`.
+- `u8` and `s16` arguments: take an `s32` and cast. The port's callers pass
+  whole registers.
 - A function's address that is stored or compared: `FN(8002E42C)`. Calls
   through pointers are ordinary C.
 - A read through a pointer that is null in the game: `OR_RAM(p)`.
@@ -103,8 +112,11 @@ when it holds), a test of the wrong one of two related values, a value cut to
 Differences that are not mistakes: a result that is garbage in the original on
 some path (`result 4A2B0000, the C's 00000000`); an uninitialised part of a
 structure copied from the original's stack; what a register happened to have
-when hand-written code reads it without need; two arguments of a `synthetic
-call` that overlap. Everything else is one until explained. `the C meets an address of nothing (X at Y of the program)`:
+when it is read without having been set (but look who sets it: if it is the same
+each time, the game counts on it: `include/text.h`); two arguments of a `synthetic
+call` that overlap. Everything else is one until explained.
+`CFL=-DRV_SELF check.sh ...` compares the original with itself: what differs then
+is the bench's (the hardware's state is not put back between the two runs). `the C meets an address of nothing (X at Y of the program)`:
 `riscv32-esp-elf-addr2line -fe build/rv-bench/check.elf Y` is the line of C.
 
 A build takes half a minute, a case one to three. Decompile ten or so
@@ -116,3 +128,13 @@ run twice: they start a transfer, wait for the hardware, or call something of
 PSY-Q that does. They only get trials. `tools/show.py --native` compares the
 arguments and results of `native.us.txt` with what the original reads and
 gives. Setting registers of the SPU is not that.
+
+In a trial the PSY-Q functions listed in `rv.h` (`RV_LIB`) do nothing, return
+numbers, and their arguments are compared (`N writes to the hardware, the C's
+..., other ones`: another call or argument); the SPU's and the disc's
+registers take everything and answer something (`bench_main.c`), any other access
+to the hardware ends it. Add what is missing there.
+
+What the game never turns on, or a trial's garbage never reaches, can be set:
+`SET="8007788C.w=1 80086354.w=80086414" check.sh func_80010C80` puts these
+values there in the trials (an address of RAM is made the host's).

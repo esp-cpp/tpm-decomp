@@ -35,6 +35,9 @@ typedef struct {
     s32 x, y, z;
 } Vec3;
 typedef struct {
+    s16 x, y, w, h;
+} Rect; /* (of VRAM) */
+typedef struct {
     /* 0x00 */ s16 m[3][3];
     /* 0x12 */ u16 turn; /* (a piece of a skeleton that falls, func_8002F654) */
     /* 0x14 */ s32 t[3];
@@ -114,7 +117,10 @@ typedef struct {
 typedef struct {
     /* 0x000 */ void* unk0;
     /* 0x004 */ void* unk4;
-    /* 0x008 */ s32 unk8[4];
+    /* 0x008 */ s32 unk8;
+    /* 0x00C */ void* unkC;
+    /* 0x010 */ void* unk10;
+    /* 0x014 */ void* unk14; /* the world (load.c) */
     /* 0x018 */ s32 unk18;
     /* 0x01C */ void** unk1C;
     /* 0x020 */ s32 unk20;
@@ -248,10 +254,20 @@ typedef struct Skeleton {
 typedef struct Body {
     /* 0x00 */ Skeleton* skeleton;
     /* 0x04 */ void* unk4;
-    /* 0x08 */ s32 unk8[23];
+    /* 0x08 */ s32 unk8[6];
+    /* 0x20 */ s16 x, y, z, unk26;
+    /* 0x28 */ s32 unk28[14];
+    /* 0x60 */ s16 unk60, height;
     /* 0x64 */ struct { s32 unk0[48]; u32 color; }* actor;
+    /* 0x68 */ s16 unk68[3];
+    /* 0x6E */ u16 boltsTo; /* lightning (effects.c): a bit for each; 0x8000 */
+    /* 0x70 */ s16 unk70[3];
+    /* 0x76 */ u16 boltsFrom;
 } Body;
+AT(Body, height, 0x62);
 AT(Body, actor, 0x64);
+AT(Body, boltsTo, 0x6E);
+AT(Body, boltsFrom, 0x76);
 
 /* a heap of the game's own: 56 KB for small things */
 void* func_80011CFC(s32 size);

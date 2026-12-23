@@ -314,8 +314,8 @@ static void bios_c0(uint32_t fn) {
 
 void rt_bios(uint32_t table, uint32_t fn) {
 #ifdef RV_CHECK /* (rv/bench/check.c: a trial gets the C library only, for the rest a number) */
-    extern int rv_asks(uint32_t what, const char* name);
-    if ((table != 0xA0 || fn < 0x15 || fn > 0x30) && rv_asks(table << 8 | fn, "")) return;
+    extern int rv_asks(uint32_t what);
+    if ((table != 0xA0 || fn < 0x15 || fn > 0x30) && rv_asks(table << 8 | fn)) return;
 #endif
     switch (table) {
     case 0xA0: bios_a0(fn); break;
