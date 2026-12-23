@@ -3,6 +3,7 @@
 #include "snd.h"
 #include "music.h"
 #include "game.h"
+#include "text.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/stream", func_80014864);
@@ -276,17 +277,14 @@ typedef struct {
 } FlatBox; /* size = 0x18 */
 #define CODE_F4 0x28
 #define CODE_SEE_THROUGH 2
-extern struct {
-    u8 r, g, b, pad;
-} D_80077B90[]; /* the menus' colors */
 void func_8001527C(s32 x, s32 y, s32 w, s32 h, s32 color, s32 seeThrough) {
     FlatBox* p = (FlatBox*)D_80088A08;
     D_80088A08 = (u8*)(p + 1);
     p->words = 5;
     p->code = CODE_F4;
-    p->r = D_80077B90[color].r;
-    p->g = D_80077B90[color].g;
-    p->b = D_80077B90[color].b;
+    p->r = D_80077B90[color][0];
+    p->g = D_80077B90[color][1];
+    p->b = D_80077B90[color][2];
     p->x0 = x;
     p->y0 = y;
     p->x1 = x + w;
@@ -298,6 +296,7 @@ void func_8001527C(s32 x, s32 y, s32 w, s32 h, s32 color, s32 seeThrough) {
     if (seeThrough) {
         p->code = CODE_F4 | CODE_SEE_THROUGH;
     }
+    LEFT(color * 4);
     AddPrim(D_80088A14, p);
 }
 #endif
@@ -312,9 +311,9 @@ void func_80015330(s32 color) {
     FlatBox box;
     box.words = 5;
     box.code = CODE_F4;
-    box.r = D_80077B90[color].r;
-    box.g = D_80077B90[color].g;
-    box.b = D_80077B90[color].b;
+    box.r = D_80077B90[color][0];
+    box.g = D_80077B90[color][1];
+    box.b = D_80077B90[color][2];
     box.x0 = 0;
     box.y0 = 0;
     box.x1 = 4;
