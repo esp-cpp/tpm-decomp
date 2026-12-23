@@ -32,7 +32,7 @@ static uint64_t instret(void) {
 static FILE* disc;
 static uint32_t disc_sectors, audio_crc, max_frames = 600, every = 60;
 static const char* vram_file;
-static struct { uint32_t frame; uint16_t buttons; } presses[200];
+static struct { uint32_t frame; uint16_t buttons; } presses[600];
 static int npresses;
 
 static uint32_t crc_table[256];
@@ -221,7 +221,8 @@ int plat_spu_async(void (*job)(void)) { (void)job; return 0; } /* (one core: eve
 void plat_spu_wait(volatile int* busy) { (void)busy; }
 int plat_list_async(void (*job)(void)) { (void)job; return 0; }
 void plat_list_wait(void) {}
-const char* plat_memcard_path(int port) { (void)port; return NULL; }
+static const char* card; /* --card FILE: a memory card */
+const char* plat_memcard_path(int port) { return port ? NULL : card; }
 static FILE* audio_file; /* --audio FILE: what is heard (44100 Hz, 16 bits, stereo), from the start */
 void plat_audio(const int16_t* s, int frames) {
     audio_crc = crc(s, (size_t)frames * 4, audio_crc);
@@ -252,7 +253,10 @@ static void voices(void) {
         voice_was[v] = e;
     }
 }
+static struct { uint32_t frame, a, v; } put_at[16]; /* --at FRAME:800B6AD8=3: a word of the game's from there on is that (once) */
+static int nput;
 void plat_vblank(void) {
+    for (int i = 0; i < nput; i++) if (rt_frame_count() == put_at[i].frame) SW(put_at[i].a, put_at[i].v);
     if (count_voices) voices();
     if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
 void plat_display_ready(const RtDisplay* d) {
@@ -384,6 +388,12 @@ int main(void) {
         else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
         else if (!strcmp(a[i], "--audio")) audio_file = fopen(a[++i], "wb");
+        else if (!strcmp(a[i], "--card")) card = a[++i];
+        else if (!strcmp(a[i], "--at") && nput < 16) {
+            unsigned f = 0, at = 0, v = 0;
+            sscanf(a[++i], "%u:%x=%x", &f, &at, &v);
+            put_at[nput].frame = f; put_at[nput].a = at; put_at[nput++].v = v;
+        }
         else if (!strcmp(a[i], "--voices")) count_voices = 1;
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
@@ -396,7 +406,7 @@ int main(void) {
         }
         else if (!strcmp(a[i], "--press")) {
             char* c = strchr(a[++i], ':');
-            if (c && npresses < 200) {
+            if (c && npresses < 600) {
                 presses[npresses].frame = (uint32_t)atoi(a[i]);
                 presses[npresses++].buttons = (uint16_t)strtoul(c + 1, NULL, 0);
             }
