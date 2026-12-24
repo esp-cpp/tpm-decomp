@@ -121,6 +121,7 @@ def main():
     table("rv_tag_at", [int(w[0], 16) | (w[2] == "rt") for w in sites if w[1:2] == ["tag"]],
           "a top byte put over an address (+ 1: the one in rt)")
     table("rv_sign_at", [int(w[0], 16) for w in sites if w[1:] == ["sign"]], "an address told from a number by its sign")
+    table("rv_mixed_at", [int(w[0], 16) for w in sites if w[1:] == ["mixed"]], "bits put into a number that $gp is XORed with")
     table("rv_mark_at", [int(w[0], 16) for w in sites if w[1:] == ["mark"]], "addresses loaded or stored with the top bit on")
     table("rv_marked_at", [int(w[0], 16) for w in sites if w[1:] == ["marked"]], "accesses through such a one")
     table("rv_link_at", [int(w[0], 16) for w in sites if w[1:] == ["link"]], "addresses stored in 24 bits")

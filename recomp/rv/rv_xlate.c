@@ -1097,6 +1097,14 @@ static void alu(uint32_t pc, uint32_t w) {
         SRLI(tmp, tmp, 8);
         *p = tmp;
     }
+    if (site == P_MIXED) { /* ((a ^ $gp) | b) ^ $gp */
+        const int gp = use(28, b == X5 ? T1 : X5);
+        E(RT(0, gp, a, 4, h));
+        E(RT(0, b, h, 6, h));
+        E(RT(0, gp, h, 4, h));
+        done(d, h);
+        return;
+    }
     switch (fn) {
     case 0: SLLI(h, b, W_SA(w)); break;
     case 2: SRLI(h, b, W_SA(w)); break;
@@ -1603,6 +1611,7 @@ static void labels(void) {
     MARK(rv_ptr24_at, RV_PTR24_AT_N, F_PTR)
     MARK(rv_link_at, RV_LINK_AT_N, F_PTR)
     MARK(rv_sign_at, RV_SIGN_AT_N, F_PTR)
+    MARK(rv_mixed_at, RV_MIXED_AT_N, F_PTR)
     MARK(rv_mark_at, RV_MARK_AT_N, F_PTR)
     MARK(rv_marked_at, RV_MARKED_AT_N, F_PTR)
     for (int i = 0; i < RV_TAG_AT_N; i++) { const uint32_t a = rv_tag_at[i] & ~1u; MARK(&a, 1, F_PTR) }

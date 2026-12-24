@@ -777,6 +777,12 @@ static const uint32_t rv_sign_at[] = {
 };
 #define RV_SIGN_AT_N 14
 
+/* bits put into a number that $gp is XORed with */
+static const uint32_t rv_mixed_at[] = {
+    0x800536B8,
+};
+#define RV_MIXED_AT_N 1
+
 /* addresses loaded or stored with the top bit on */
 static const uint32_t rv_mark_at[] = {
     0x8005321C, 0x80054778, 0x8005477C, 0x80054A9C,

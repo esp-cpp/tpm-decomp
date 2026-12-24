@@ -93,10 +93,11 @@ static inline uint32_t rv_guest(uint32_t t) { return t - RT_PTR(0) < RAM_SIZE ? 
  * shows are config/ptr_sites.us.txt's: what makes an address of 24 bits again puts RV_PTR24 over it, what adds a top
  * byte takes the host's away, and a branch that tells an address (KSEG0's are negative) from a number asks for bit 30.
  * Some flags are KSEG0's top bit itself: it is put on where such an address is loaded or stored, and off for accesses.
+ * Bits that are ORed into a number while an address is XORed with it are the number's.
  * RAM and the scratchpad are in the same 16 MB, the first 8 of them (a list's end has bit 23 set), RAM in the first
  * 4 (some of its addresses are kept in 22 bits). */
 #define RV_PTR24 (RT_PTR(0) & 0xFF000000u)
-enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK, P_MARKED };
+enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK, P_MARKED, P_MIXED };
 int rv_ptr_site(uint32_t pc);
 /* rv_rt.c, called by the code */
 void rv_cexec(uint32_t pc);              /* one instruction */
