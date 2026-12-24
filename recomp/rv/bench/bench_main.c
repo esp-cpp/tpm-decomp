@@ -2,6 +2,12 @@
  * run is deterministic, so two builds that agree print the same lines.
  *
  *   args.txt: <SLUS_008.84> <disc.bin> [--frames N] [--every N] [--vram FILE] [--press F:MASK]... [--movies]
+ *   --worker SKIP: the drawing on a worker, with the list walker and the frameskip, as on the board: a second stack that
+ *     runs when the game waits for it, and now and then when it is woken
+ *   --front: lists front to back (rt_gpu_set_front_to_back; with -DRT_FRONT_CHECK each is drawn both ways and compared)
+ *   --helper SHARE, --hart: a helper for it (helper.c)
+ *   --record FILE FROM N: the drawing of N frames, for rt_gpu_bench (up to eight, one after the other)
+ *   --replay FILE MODE: no game, that drawing (rt_gpu_bench_mode) and how many instructions a frame it takes; more of them
  *
  * One line every N vblanks: a CRC of VRAM, of the SPU's output so far, of guest RAM (which differs between
  * builds that keep other return addresses on the guest's stack), the emulated time, the instructions run. */
@@ -15,6 +21,7 @@
 #endif
 #include "../../runtime/rt_platform.h"
 #include "../../runtime/rt_internal.h"
+#include "helper.h"
 
 /* (the runtime's switches: --env NAME for each to be 1) */
 static const char* envs[8];
@@ -212,10 +219,44 @@ void* plat_alloc(uint32_t size) {
 }
 void plat_free(void* p) { free(p); }
 void plat_sleep_us(uint32_t us) { (void)us; }
-void plat_gpu_kick(void) {}
-void plat_gpu_idle(void) {}
+/* the worker (--worker): its registers and the game's, whoever does not run */
+static uint32_t other[14], worker_stack[16384] __attribute__((aligned(16)));
+static int has_worker;
+extern int psyz_host_core; /* (rt_gpu.c: which worker runs; 1, and 0 for the game's thread) */
+__attribute__((naked, noinline)) static void swap(uint32_t* o) {
+    __asm__("lw t0, 0(a0); sw ra, 0(a0); mv ra, t0; lw t0, 4(a0); sw sp, 4(a0); mv sp, t0;"
+            "lw t0, 8(a0); sw s0, 8(a0); mv s0, t0; lw t0, 12(a0); sw s1, 12(a0); mv s1, t0;"
+            "lw t0, 16(a0); sw s2, 16(a0); mv s2, t0; lw t0, 20(a0); sw s3, 20(a0); mv s3, t0;"
+            "lw t0, 24(a0); sw s4, 24(a0); mv s4, t0; lw t0, 28(a0); sw s5, 28(a0); mv s5, t0;"
+            "lw t0, 32(a0); sw s6, 32(a0); mv s6, t0; lw t0, 36(a0); sw s7, 36(a0); mv s7, t0;"
+            "lw t0, 40(a0); sw s8, 40(a0); mv s8, t0; lw t0, 44(a0); sw s9, 44(a0); mv s9, t0;"
+            "lw t0, 48(a0); sw s10, 48(a0); mv s10, t0; lw t0, 52(a0); sw s11, 52(a0); mv s11, t0; ret");
+}
+static void switch_thread(void) {
+    psyz_host_core ^= 1;
+    swap(other);
+}
+static void worker_main(void) {
+    static volatile int stop;
+    rt_gpu_worker_n(&stop, 1);
+}
+static void worker_start(int skip) {
+    has_worker = 1;
+    other[0] = (uint32_t)(uintptr_t)worker_main;
+    other[1] = (uint32_t)(uintptr_t)(worker_stack + 16384);
+    rt_gpu_set_async(1);
+    rt_gpu_set_list_walker(1);
+    rt_gpu_set_frameskip(skip);
+}
+void plat_gpu_kick(void) {
+    static uint32_t r = 1;
+    if (helper_kicks()) return;
+    if (has_worker && !psyz_host_core && ((r = r * 1664525u + 1013904223u) >> 16) % 5 == 0) switch_thread();
+}
+void plat_gpu_idle(void) {
+    if (!helper_waited_for() && has_worker) switch_thread();
+}
 void plat_gpu_wake_producer(void) {}
-void plat_gpu_boost_helper(int on) { (void)on; }
 void plat_pause_wait(void) {}
 int plat_spu_async(void (*job)(void)) { (void)job; return 0; } /* (one core: everything in place) */
 void plat_spu_wait(volatile int* busy) { (void)busy; }
@@ -228,7 +269,7 @@ void plat_audio(const int16_t* s, int frames) {
     audio_crc = crc(s, (size_t)frames * 4, audio_crc);
     if (audio_file) fwrite(s, 4, (size_t)frames, audio_file);
 }
-uint64_t plat_time_us(void) { return instret(); } /* (only g_rt_prof's: what drawing and sound take) */
+uint64_t plat_time_us(void) { return helper_clock(); } /* (only g_rt_prof's: what drawing and sound take) */
 uint16_t plat_pad_buttons(int port) {
     if (port) return 0;
     uint32_t f = rt_frame_count();
@@ -236,6 +277,14 @@ uint16_t plat_pad_buttons(int port) {
     for (int i = 0; i < npresses; i++)
         if (f >= presses[i].frame && f < presses[i].frame + 10) b |= presses[i].buttons;
     return b;
+}
+static void front_report(void) {
+#ifdef RT_FRONT_CHECK
+    extern uint32_t g_rt_front_batches, g_rt_front_prims, g_rt_front_bad, g_rt_front_not, g_rt_front_helped;
+    printf("FRONT: %u batches of %u primitives drawn both ways, %u differ (%u could only be drawn in order; %u bands were the helper's)\n",
+           (unsigned)g_rt_front_batches, (unsigned)g_rt_front_prims, (unsigned)g_rt_front_bad, (unsigned)g_rt_front_not,
+           (unsigned)g_rt_front_helped);
+#endif
 }
 static uint32_t words[16]; /* --word ADDR: printed with each line */
 static int nwords;
@@ -255,7 +304,11 @@ static void voices(void) {
 }
 static struct { uint32_t frame, a, v; } put_at[16]; /* --at FRAME:800B6AD8=3: a word of the game's from there on is that (once) */
 static int nput;
+static struct Record { const char* file; uint32_t from, n; } record[8];
+static int nrecord;
 void plat_vblank(void) {
+    helper_vblank();
+    for (int i = 0; i < nrecord; i++) if (rt_frame_count() + 1 == record[i].from) rt_gpu_record(record[i].file, record[i].from, record[i].n);
     for (int i = 0; i < nput; i++) if (rt_frame_count() == put_at[i].frame) SW(put_at[i].a, put_at[i].v);
     if (count_voices) voices();
     if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
@@ -281,6 +334,8 @@ void plat_display_ready(const RtDisplay* d) {
         fflush(stdout);
     }
     if (f >= max_frames) {
+        helper_report();
+        front_report();
         if (count_voices) printf("VOICES: %u sounds, heard for %llu frames\n", (unsigned)voices_on, (unsigned long long)voices_heard);
 #ifdef RV_COUNT
         FILE* o = fopen("counts.txt", "w"); /* for counts.py */
@@ -330,6 +385,24 @@ void plat_code_sync(void* code, uint32_t bytes) {
 }
 #endif
 
+static int replay(const char* file, int mode) {
+    FILE* f = fopen(file, "rb");
+    if (!f) { printf("no %s\n", file); return 1; }
+    fseek(f, 0, SEEK_END);
+    const uint32_t bytes = (uint32_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint32_t* rec = malloc(bytes);
+    if (!rec || fread(rec, 1, bytes, f) != bytes) return 1;
+    fclose(f);
+    rt_gpu_bench_mode(mode);
+    const uint32_t n = rt_gpu_bench(rec, bytes / 4, 1); /* (a frame of the game's: two vblanks) */
+    printf("R %s mode %d: %u instructions a frame, vram %08x\n", file, mode, (unsigned)n * 2, (unsigned)crc(g_rt_vram, 1024 * 512 * 2, 0));
+    helper_report();
+    front_report();
+    free(rec);
+    return 0;
+}
+
 int main(void) {
 #ifdef RT_RV
     /* nothing at the PlayStation's addresses (256 MB, 16 MB): an access there traps, as on the board */
@@ -346,12 +419,22 @@ int main(void) {
     for (char* t = strtok(buf, "\n"); t && n < 4000; t = strtok(NULL, "\n")) a[n++] = t;
     if (n == 4000 || strlen(buf) + 2 > sizeof buf) { printf("FATAL: too many arguments\n"); return 1; }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (n > 2 && !strcmp(a[0], "--helper")) { helper_start(atoi(a[1])); n -= 2; memmove(a, a + 2, (size_t)n * sizeof *a); }
+    if (n > 1 && !strcmp(a[0], "--hart")) { helper_hart(); n--; memmove(a, a + 1, (size_t)n * sizeof *a); }
+    for (int i = 0; i + 2 < n && !strcmp(a[i], "--replay"); i += 3) {
+        if (replay(a[i + 1], atoi(a[i + 2]))) return 1;
+        if (i + 3 >= n) return 0;
+    }
     rt_set_movies(0);
     for (int i = 2; i < n; i++) {
         if (!strcmp(a[i], "--frames")) max_frames = (uint32_t)atoi(a[++i]);
         else if (!strcmp(a[i], "--every")) every = (uint32_t)atoi(a[++i]);
         else if (!strcmp(a[i], "--vram")) vram_file = a[++i];
         else if (!strcmp(a[i], "--movies")) rt_set_movies(1);
+        else if (!strcmp(a[i], "--front")) rt_gpu_set_front_to_back(1);
+        else if (!strcmp(a[i], "--worker")) worker_start(atoi(a[++i]));
+        else if (!strcmp(a[i], "--helper")) helper_start(atoi(a[++i]));
+        else if (!strcmp(a[i], "--hart")) helper_hart();
         else if (!strcmp(a[i], "--snap") && i + 2 < n) { snap = fopen(a[i + 1], "wb"); snap_from = (uint32_t)atoi(a[i + 2]); i += 2; }
         else if (!strcmp(a[i], "--watch")) watch = strtoul(a[++i], NULL, 16);
         else if (!strcmp(a[i], "--polls") && i + 3 < n) {
@@ -398,6 +481,10 @@ int main(void) {
             put_at[nput].frame = f; put_at[nput].a = at; put_at[nput++].v = v;
         }
         else if (!strcmp(a[i], "--voices")) count_voices = 1;
+        else if (!strcmp(a[i], "--record") && i + 3 < n) {
+            if (nrecord < 8) record[nrecord++] = (struct Record){a[i + 1], (uint32_t)atoi(a[i + 2]), (uint32_t)atoi(a[i + 3])};
+            i += 3;
+        }
         else if (!strcmp(a[i], "--level")) level = atoi(a[++i]);
         else if (!strcmp(a[i], "--word") && nwords < 16) words[nwords++] = strtoul(a[++i], NULL, 16);
         else if (!strcmp(a[i], "--env") && nenv < 8) envs[nenv++] = a[++i];

@@ -2,6 +2,8 @@
 	.section .boot, "ax"
 	.globl _boot
 _boot:
+	csrr t0, mhartid          # a second hart (helper.c) waits until it is called
+	bnez t0, 4f
 	li t0, 0x30000000         # the PCI devices: the test device (1B36:0005), its RAM (BAR 2, 64 MB)
 	li t1, 0x00051B36
 1:	lw t2, 0(t0)
@@ -26,6 +28,25 @@ _boot:
 	fence.i
 	lui t0, %hi(_start)
 	jr %lo(_start)(t0)
+4:	csrr t0, mip              # (its software interrupt)
+	andi t0, t0, 8
+	beqz t0, 4b
+	li t0, 0x2000004
+	sw zero, 0(t0)
+	li t0, (1 << 13)
+	csrs mstatus, t0
+	csrwi fcsr, 0
+	.option push
+	.option norelax
+	la gp, __global_pointer$
+	lui t0, %hi(_trap)
+	addi t0, t0, %lo(_trap)
+	csrw mtvec, t0
+	lui t0, %hi(helper_hart_to)
+	lw sp, %lo(helper_hart_to)(t0)
+	lw t1, %lo(helper_hart_to + 4)(t0)
+	.option pop
+	jr t1
 	.section .text.start
 	.globl _start
 _start:

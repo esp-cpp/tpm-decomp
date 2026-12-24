@@ -137,6 +137,32 @@ void rt_gpu_set_async(int n);
 /* With one worker: the platform runs plat_list_async's jobs on another
  * core, so the game's thread hands DrawOTag's lists over unwalked. */
 void rt_gpu_set_list_walker(int on);
+/* Whole lists drawn front to back, each pixel once: the same picture for less
+ * than half of the instructions. With one worker and the list walker, or with no worker.
+ * Called before rt_boot (with the other settings) it gets its memory: 1.6 MB
+ * of plat_alloc's, which rt_mem_bytes counts either way, and on the board
+ * 10 KB of internal RAM (PSRAM if there is none). After that it can be turned
+ * off and on at any time, from any thread: from the next list on. A save state
+ * fits a run that had the same setting before rt_boot. */
+void rt_gpu_set_front_to_back(int on);
+/* For a platform that ends a game without rt_shutdown: gives those 10 KB back
+ * to the heap, if they are taken. Only once no task draws any more; as often as
+ * one likes. */
+void Draw_FrontFree(void);
+/* The helper: lists drawn front to back in bands, some of them by a task on
+ * the other core that runs rt_gpu_helper(&stop) (it returns once *stop is
+ * set, after the band it is in) below the game's thread: it gets what the
+ * game leaves idle, and when it gets nothing the worker draws it all. It can
+ * stop, be deleted and start again at any time, and has nothing in a save
+ * state. rt_gpu_set_helper(0 or 1) at any time: whether it gets bands.
+ * The platform's side, none of it needed without a helper: */
+void rt_gpu_set_helper(int on);
+void rt_gpu_helper(volatile int* stop);
+void plat_gpu_helper_wake(void); /* there are bands */
+void plat_gpu_helper_wait(void); /* on the helper: until then, or a while */
+/* the worker waits (plat_gpu_idle; the helper calls plat_gpu_kick) for the
+ * helper's last band: over the game's thread with it, and back */
+void plat_gpu_boost_helper(int on);
 void rt_gpu_worker_n(volatile int* stop, int idx);
 void rt_gpu_worker(volatile int* stop);
 extern uint32_t g_rt_gpu_split, g_rt_gpu_barriers; /* two workers: telemetry */

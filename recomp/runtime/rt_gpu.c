@@ -27,14 +27,7 @@ u16* g_rt_vram;
 
 #define SOFT_RASTER_STANDALONE
 #define SOFT_RASTER_NO_FALLBACK
-#ifdef ESP_PLATFORM
-#define SOFT_CLUT_CACHE /* per core there; the desktop's would be shared */
-/* in PSRAM: cached PSRAM measured faster for the cores than internal RAM */
-#define SOFT_CLUT_CACHE_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-#else
-#ifdef RT_HOST_CLUT_CACHE
-#define SOFT_CLUT_CACHE /* (testing the board's path; one worker) */
-#endif
+#ifndef ESP_PLATFORM
 #define SOFT_RASTER_HOST_CORES /* two workers on threads: per-thread state */
 __thread int psyz_host_core;
 #endif
@@ -55,6 +48,7 @@ __thread int psyz_host_core;
 /* the core's ESP32 diagnostics name the MGS port's VRAM: point them at ours */
 #define g_RawVram g_rt_vram
 #include "platform/soft_raster.inc.c"
+#include "platform/soft_front.inc.c"
 #undef g_RawVram
 
 #ifdef ESP_PLATFORM
@@ -107,7 +101,9 @@ static int async_on;               /* 0: drawing on the CPU's thread; 1, 2 worke
 static volatile int prod_wait;     /* the CPU's thread waits for ring space */
 /* DrawOTag's lists, walked on the platform's walker (gpu_list_defer): the
  * packets go into lbuf, which the worker reads where the ring says Q_LIST */
+#ifndef LBUF_WORDS
 #define LBUF_WORDS (1u << 16)
+#endif
 #define LBUF_MASK (LBUF_WORDS - 1)
 #define LIST_JOBS 8u
 static uint32_t* lbuf;
@@ -127,6 +123,32 @@ static uint32_t list_pages[0x200000u / 4096u / 32u];
 static int lbuf_wait;                /* the walker waits for room (the worker wakes it; atomics only) */
 static uint32_t ot_lo[4], ot_hi[4];  /* the tables the game clears (DMA6) */
 static int list_walker;              /* the platform has a walker */
+/* whole lists front to back (rt_gpu_set_front_to_back; "front to back", below) */
+#ifndef FRONT_PRIMS
+#define FRONT_PRIMS 8192u
+#endif
+#ifndef FRONT_ARENA
+#define FRONT_ARENA (1u << 16) /* words */
+#endif
+#ifndef HELPER_ARENA
+#define HELPER_ARENA (1u << 14) /* the helper's (it draws a band at a time) */
+#endif
+#ifndef FRONT_PAGES
+#define FRONT_PAGES 20 /* texture pages (the levels have up to 17) */
+#endif
+#define FRONT_BYTES                                                            \
+    (FRONT_PAGES * FRONT_PAGE + (FRONT_ARENA + HELPER_ARENA) * 4 + FRONT_PRIMS * sizeof(FrontPrim))
+static int front_want; /* asked for */
+static int front_on;   /* ... and possible: any thread can turn it off and on */
+static int front_now;  /* what the worker made of it, at the last list: it does what goes with it (what is written to
+                        * VRAM followed, fills that wait) */
+static uint8_t* front_memory; /* the pages, the arenas, the primitives */
+#ifdef RT_FRONT_CHECK
+static u16 *check_was, *check_want; /* VRAM before a batch, and as it should be after it */
+#endif
+static FrontPrim* front_prim;
+static void* helper_on; /* NULL: no helper (rt_gpu_set_helper; a pointer, as those rt_snap_preserve keeps are) */
+static u32* front_arena;
 static FILE* rec_f;                  /* recording the stream (below) */
 uint64_t g_rt_gpu_prod_wait_us;    /* ... and its time doing so (benchmarks) */
 
@@ -146,6 +168,13 @@ typedef struct {
     uint32_t e2, e3, e4, e5;
     int ax0, ay0, ax1, ay1; /* the draw area */
     uint32_t tpage;         /* E1 */
+    /* a fill of the whole draw area that waits for the list after it (front to
+     * back: it then only fills what the list leaves). It is done before all
+     * else that touches VRAM or the area; what reads the area is not collected
+     * (front_takes), so nothing sees that it is missing. */
+    int fill;
+    RECT fill_rect;
+    uint32_t fill_colour;
 } Parser;
 static Parser P[2];
 static uint16_t* xfer_buf;
@@ -263,7 +292,9 @@ int gpu_alloc(void) {
     }
 #endif
     if (async_on && !ring) ring = (uint32_t*)plat_alloc(RING_WORDS * sizeof(uint32_t));
-    if (async_on && list_walker && !lbuf) lbuf = (uint32_t*)plat_alloc(LBUF_WORDS * sizeof(uint32_t));
+    if (((async_on && list_walker) || (!async_on && front_want)) && !lbuf)
+        lbuf = (uint32_t*)plat_alloc(LBUF_WORDS * sizeof(uint32_t));
+    front_on = 0;
     ring_w = ring_r[0] = ring_r[1] = 0;
     lbuf_w = lbuf_r = list_req = list_done = 0;
     memset(list_pages, 0, sizeof list_pages);
@@ -275,13 +306,33 @@ int gpu_alloc(void) {
     return g_rt_vram != NULL;
 }
 
-/* what gpu_alloc and gpu_reset take from plat_alloc: (bytes, count) */
+/* what front to back needs, after everything that has to be there */
+void gpu_alloc_front(void) {
+    if (front_want && lbuf && !front_memory) {
+        front_memory = (uint8_t*)plat_alloc(FRONT_BYTES);
+        if (front_memory) {
+            Draw_FrontTexels(front_memory, FRONT_PAGES);
+            front_arena = (u32*)(front_memory + FRONT_PAGES * FRONT_PAGE);
+            front_prim = (FrontPrim*)(front_arena + FRONT_ARENA + HELPER_ARENA);
+        }
+    }
+#ifdef RT_FRONT_CHECK
+    /* (gpu_mem_bytes does not count these) */
+    if (front_memory && !check_was) check_was = (u16*)plat_alloc(VRAM_W * VRAM_H * 2);
+    if (front_memory && !check_want) check_want = (u16*)plat_alloc(VRAM_W * VRAM_H * 2);
+#endif
+    front_now = 0;
+    front_on = front_want && front_memory && nworkers != 2 && Draw_FrontInit();
+}
+
+/* what gpu_alloc, gpu_reset and gpu_alloc_front take from plat_alloc: (bytes, count) */
 uint32_t gpu_mem_bytes(int* count) {
     uint32_t n = VRAM_W * VRAM_H * 2;              /* VRAM */
     n += VRAM_W * VRAM_H * 2 + 4;                  /* transfers */
     n += RING_WORDS * sizeof(uint32_t);            /* the async queue (if any) */
     n += LBUF_WORDS * sizeof(uint32_t);            /* the walked lists (if any) */
-    *count += 4;
+    n += FRONT_BYTES;                              /* front to back (if it is) */
+    *count += 5;
 #ifdef SOFT_TILED_TEX
     n += VRAM_W * VRAM_H * 2;                      /* the tiled texture shadow */
     *count += 1;
@@ -296,13 +347,13 @@ uint32_t gpu_mem_bytes(int* count) {
 int rt_snap_preserve(void*** out, int max) {
     int n = 0;
 #ifdef ESP_PLATFORM
-    void** clut = Draw_ClutCacheSlot();
-    for (int i = 0; i < 2 && n < max; i++) out[n++] = &clut[i];
     int mips = 0;
     void** mip = Draw_MipSlot(&mips);
     for (int i = 0; i < mips && n < max; i++) out[n++] = &mip[i];
     if (n < max) out[n++] = Draw_MipGenSlot();
     if (n < max) out[n++] = Draw_TiledSlot();
+    if (n < max) out[n++] = Draw_FrontSlot();
+    if (n < max) out[n++] = &helper_on;
 #else
     (void)out;
     (void)max;
@@ -310,6 +361,7 @@ int rt_snap_preserve(void*** out, int max) {
     return n;
 }
 void rt_snap_restored(void) {
+    Draw_FrontForget();
 #ifdef ESP_PLATFORM
     Draw_FlushCaches();
 #endif
@@ -332,6 +384,10 @@ int rt_snap_dead(void** ptr, uint32_t* size, int max) {
             ptr[n] = lbuf;
             size[n++] = LBUF_WORDS * sizeof(uint32_t);
         }
+        if (front_memory && n < max) { /* (nothing, or made from VRAM) */
+            ptr[n] = front_memory;
+            size[n++] = FRONT_BYTES;
+        }
     }
     uint32_t live = 0;
     for (int i = 0; i < 2; i++)
@@ -353,6 +409,14 @@ void gpu_free(void) {
     ring = NULL;
     plat_free(lbuf);
     lbuf = NULL;
+    plat_free(front_memory);
+    front_memory = NULL;
+#ifdef RT_FRONT_CHECK
+    plat_free(check_was);
+    plat_free(check_want);
+    check_was = check_want = NULL;
+#endif
+    front_on = front_now = 0;
 #ifdef SOFT_TILED_TEX
     {
         void** ts = Draw_TiledSlot(); /* (plat_alloc's, not the caches' own) */
@@ -362,6 +426,7 @@ void gpu_free(void) {
 #endif
 #ifdef ESP_PLATFORM
     Draw_FreeCaches();
+    Draw_FrontFree();
 #endif
     plat_free(xfer_buf);
     plat_free(g_rt_vram);
@@ -371,6 +436,22 @@ void gpu_free(void) {
 }
 
 void gpu_vblank(void) { field ^= 1; }
+
+/* primitives were drawn: what is made of VRAM's palettes, and of its textures
+ * (front to back, below), follows it */
+static void area_drawn(const Parser* p) {
+    const int w = p->ax1 - p->ax0 + 1, h = p->ay1 - p->ay0 + 1;
+    if (front_now) Draw_FrontWritten(p->ax0, p->ay0, w, h);
+    else Draw_PalettesWritten(p->ax0, p->ay0, w, h);
+}
+
+/* the fill that waits, now */
+static void fill_now(Parser* p) {
+    if (!p->fill) return;
+    p->fill = 0;
+    Draw_FrontWritten(p->fill_rect.x, p->fill_rect.y, p->fill_rect.w, p->fill_rect.h);
+    Draw_ClearImage(&p->fill_rect, p->fill_colour & 0xFF, (p->fill_colour >> 8) & 0xFF, (p->fill_colour >> 16) & 0xFF);
+}
 
 static int s11v(uint32_t v) { return (int)(((v & 0x7FF) ^ 0x400) - 0x400); }
 
@@ -488,6 +569,7 @@ static void exec_packet_(Parser* p) {
     uint32_t* cmd = p->cmd;
     uint32_t c = cmd[0] >> 24;
     trace_packet(p, c);
+    if (p->fill && ((c > 0x01 && c < 0xE0) || c == 0xE3 || c == 0xE4)) fill_now(p);
     if (c >= 0x20 && c < 0x80) {
         if (fs_max && fs_cur >= 0 && fs_buf[fs_cur].shown) {
             if (fs_skipping) {
@@ -504,6 +586,7 @@ static void exec_packet_(Parser* p) {
         u_long pk[16];
         for (int i = 0; i < p->cmd_len; i++) pk[i] = cmd[i];
         Draw_PushPrim(pk, p->cmd_len);
+        area_drawn(p);
         return;
     }
     if (c == 0x02) { /* fill: ignores draw area, offset and mask; band-clipped */
@@ -523,6 +606,13 @@ static void exec_packet_(Parser* p) {
                 }
             }
         }
+        if (front_now && !rec_f && r.x == p->ax0 && r.y == p->ay0 && r.x + r.w - 1 == p->ax1 && r.y + r.h - 1 == p->ay1) {
+            p->fill = 1;
+            p->fill_rect = r;
+            p->fill_colour = cmd[0];
+            return;
+        }
+        if (front_now) Draw_FrontWritten(r.x, r.y, r.w, r.h);
         Draw_ClearImage(&r, cmd[0] & 0xFF, (cmd[0] >> 8) & 0xFF, (cmd[0] >> 16) & 0xFF);
         return;
     }
@@ -534,6 +624,7 @@ static void exec_packet_(Parser* p) {
         r.h = (short)((cmd[3] >> 16) & 0x1FF ? (cmd[3] >> 16) & 0x1FF : 0x200);
         if (is_lead()) g_bar_why[2]++;
         gpu_barrier();
+        if (front_now) Draw_FrontWritten(cmd[2] & 0x3FF, (cmd[2] >> 16) & 0x1FF, r.w, r.h);
         if (is_lead()) Draw_MoveImage(&r, cmd[2] & 0x3FF, (cmd[2] >> 16) & 0x1FF);
         gpu_barrier();
         return;
@@ -619,6 +710,7 @@ static void gp0_exec(Parser* p, uint32_t w) {
             gpu_barrier();
             if (lead) {
                 uint64_t t0 = timing_packets ? plat_time_us() : 0;
+                if (front_now) Draw_FrontWritten(p->xfer_rect.x, p->xfer_rect.y, p->xfer_rect.w, p->xfer_rect.h);
                 Draw_LoadImage(&p->xfer_rect, (u_long*)xfer_buf);
                 if (timing_packets) g_rt_prof.gpu += plat_time_us() - t0;
             }
@@ -627,7 +719,7 @@ static void gp0_exec(Parser* p, uint32_t w) {
         return;
     }
     if (p->poly_line) {
-        if ((w & 0xF000F000u) == 0x50005000u && !p->pl_expect_color) {
+        if ((w & 0xF000F000u) == 0x50005000u) { /* (where a corner or a colour would come) */
             p->poly_line = 0;
             return;
         }
@@ -636,7 +728,11 @@ static void gp0_exec(Parser* p, uint32_t w) {
             p->pl_expect_color = 0;
             return;
         }
-        if (p->pl_have_prev) draw_line(p->pl_prev_color, p->pl_prev_xy, p->pl_color, w, (p->cmd[0] >> 25) & 1);
+        if (p->pl_have_prev) {
+            fill_now(p);
+            draw_line(p->pl_prev_color, p->pl_prev_xy, p->pl_color, w, (p->cmd[0] >> 25) & 1);
+            area_drawn(p);
+        }
         p->pl_prev_color = p->pl_color;
         p->pl_prev_xy = w;
         p->pl_have_prev = 1;
@@ -796,6 +892,7 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
             printf("[gpu] barriers: feedback %u load %u move %u vblank %u\n", g_bar_why[0], g_bar_why[1], g_bar_why[2], g_bar_why[3]);
     }
     barrier_(0); /* (the vblank's waits are outside the busy spells) */
+    fill_now(me());
     if (is_lead()) {
         if (nworkers == 2) {
             const int64_t w1 = (int64_t)busy_us[1] - (int64_t)wait_us[1];
@@ -832,9 +929,10 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
                 fs_run = 0;
             }
             fs_dropped = fs_drew = 0;
-            /* the next: dropped if the game is two vblanks further on */
+            /* the next: dropped if the game is three vblanks further on (with two, a frame that took somewhat longer than
+             * the others cost another one, though there was time to catch up) */
             const uint32_t behind = __atomic_load_n(&vbl_queued, __ATOMIC_ACQUIRE) - ++vbl_done;
-            fs_skipping = behind >= 2 && fs_run < fs_max;
+            fs_skipping = behind >= 3 && fs_run < fs_max;
         }
         plat_display_ready(&d);
     }
@@ -878,12 +976,17 @@ static void pages_publish(uint32_t* pages) {
 }
 
 static void list_job(void);
+static void list_draw(Parser* p);
 static void lbuf_room(uint32_t w, uint32_t n, uint32_t* pages) {
     /* the walker outruns the worker by a whole buffer: let it catch up
      * (the walker sleeps, it may share the worker's core; the worker wakes
      * it once it has made room) */
     if (w + n - __atomic_load_n(&lbuf_r, __ATOMIC_ACQUIRE) <= LBUF_WORDS) return;
     __atomic_store_n(&lbuf_w, w, __ATOMIC_RELEASE); /* what is there, for the worker */
+    if (!async_on) {
+        list_draw(&P[0]);
+        return;
+    }
     pages_publish(pages);
     const uint64_t t0 = plat_time_us();
     for (;;) {
@@ -964,12 +1067,30 @@ void gpu_list_sync_ram(uint32_t addr, uint32_t bytes) {
     g_rt_prof.list_wait_ram += plat_time_us() - t0;
 }
 
+static int rec_list; /* a list the walker would get is being recorded */
+static void rec_put(uint32_t kind, uint32_t v);
+void gpu_list_sent(void) {
+    if (rec_list) rec_put(Q_LIST, 0);
+    rec_list = 0;
+}
 int gpu_list_defer(uint32_t addr) {
-    if (!list_walker || !lbuf || !async_on || !ring || nworkers != 1 || rec_f) return 0;
     int in = 0;
     for (int i = 0; i < 4; i++)
         if (ot_hi[i] && addr >= ot_lo[i] && addr <= ot_hi[i]) in = 1;
     if (!in) return 0;
+    if (rec_f) {
+        rec_list = 1;
+        rec_put(Q_LIST, 1);
+        return 0;
+    }
+    if (!async_on && front_on) { /* (on this thread, both) */
+        list_walk(addr);
+        const uint64_t t0 = plat_time_us();
+        list_draw(&P[0]);
+        g_rt_prof.gpu += plat_time_us() - t0;
+        return 1;
+    }
+    if (!list_walker || !lbuf || !async_on || !ring || nworkers != 1) return 0;
     const uint32_t q = list_req;
     if (q - __atomic_load_n(&list_done, __ATOMIC_ACQUIRE) >= LIST_JOBS) list_wait(q - LIST_JOBS + 1);
     list_addr[q % LIST_JOBS] = addr;
@@ -1005,19 +1126,388 @@ static void lbuf_publish(uint32_t r) {
     if (__atomic_exchange_n(&lbuf_wait, 0, __ATOMIC_SEQ_CST)) plat_list_async(list_job);
 }
 
+/* A list ends: so does what it began. No list of the game's ends inside a
+ * command, but one that was written over before it was walked can, and a
+ * polyline or a transfer from there would take everything that follows. */
+static __attribute__((noinline)) void list_ends(Parser* p) {
+    if (!(p->cmd_len || p->poly_line || p->xfer_in)) return;
+    static int said;
+    if (said++ < 8) RT_LOG("gpu: a list ends inside command %02X", (unsigned)(p->cmd[0] >> 24));
+    p->cmd_len = p->poly_line = p->xfer_in = 0;
+}
+
+/* ---- front to back (rt_gpu_set_front_to_back) ----
+ * A walked list's primitives are not drawn one by one but collected, where
+ * they are in lbuf and the state they were sent with, and drawn together
+ * from the nearest to the farthest (psyz's soft_front.inc.c): the same
+ * picture, each pixel drawn once. A batch ends where something else than a
+ * primitive touches VRAM or the draw area changes, and around a primitive
+ * that reads the area it draws to. */
+void rt_gpu_set_front_to_back(int on) {
+    front_want = on;
+    /* (its memory: before rt_boot; the worker sees it at the next list) */
+    __atomic_store_n(&front_on, on && front_memory && nworkers != 2, __ATOMIC_RELAXED);
+}
+#define FRONT_MIN 16 /* fewer are drawn as they come */
+
+/* the drawing state a primitive depends on: E1 and the texture window */
+static void front_state(uint32_t s) {
+    uint32_t e1 = s >> 20;
+    Draw_SetTexpageMode((ParamDrawTexpageMode*)&e1);
+    Draw_SetTextureWindowE2(s & 0xFFFFF);
+}
+/* the first n collected ones, or those of them in some bands (a bit each; ~0:
+ * all, also below the last band there can be); the state is `now`'s then */
+static void front_in_order(int n, uint32_t now, uint32_t bands) {
+    uint32_t s = now;
+    for (int i = 0; i < n; i++) {
+        if (bands != ~0u && !(front_prim[i].bands & bands)) continue;
+        if (front_prim[i].state != s) front_state(s = front_prim[i].state);
+        const uint32_t at = front_prim[i].at;
+        const int words = packet_len(lbuf[at & LBUF_MASK]);
+        u_long pk[16];
+        for (int k = 0; k < words; k++) pk[k] = lbuf[(at + k) & LBUF_MASK];
+        Draw_PushPrim(pk, words);
+    }
+    front_state(now);
+}
+
+/* ---- the helper (rt_gpu_set_helper) ----
+ * A task on the other core, below the game's thread, draws bands of a list
+ * together with the worker. Bands lo .. hi - 1 of `hand` are nobody's yet: the
+ * worker takes them from the top, half of what is left at a time (what lies
+ * over a border is set up on both sides), the helper from the bottom, one by
+ * one. If the helper gets no time the worker takes them all; if it is still in
+ * its last one when none is left, it is lifted over the game until that is
+ * done. All else a list needs, the worker has made before.
+ * Between lists the helper has nothing: there it can end, and start again. */
+static uint32_t hand;    /* a list's number << 16 | hi << 8 | lo */
+static uint32_t helped;  /* bands the helper has drawn of this list */
+static uint32_t in_order; /* bands (a bit each) that did not fit an arena */
+static int worker_waits; /* for the helper */
+static FrontList job;    /* only changes when all of its bands are drawn */
+
+__attribute__((weak)) void plat_gpu_helper_wake(void) {}
+__attribute__((weak)) void plat_gpu_helper_wait(void) {}
+__attribute__((weak)) void plat_gpu_boost_helper(int on) { (void)on; }
+
+void rt_gpu_set_helper(int on) { helper_on = on ? &hand : NULL; }
+
+static void job_bands(int lo, int hi, u32* arena, uint32_t words) {
+    const int y1 = hi * FRONT_BAND < job.h ? hi * FRONT_BAND : job.h;
+    if (!Draw_FrontRows(&job, lo * FRONT_BAND, y1, arena, words))
+        __atomic_fetch_or(&in_order, (2u << (hi - 1)) - (1u << lo), __ATOMIC_RELAXED);
+}
+/* on the helper: one band, if there is one */
+static int helper_band(int* first) {
+    uint32_t w = __atomic_load_n(&hand, __ATOMIC_ACQUIRE);
+    const int hi = (int)(w >> 8 & 0xFF);
+    if ((int)(w & 0xFF) >= hi) return 0;
+    /* (the list is the one this was: it cannot end now before the band has) */
+    if (!__atomic_compare_exchange_n(&hand, &w, w - 0x100, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
+    if (*first) { /* (the worker's core: rt_gpu_set_async may come after this task) */
+        *first = 0;
+#ifndef ESP_PLATFORM
+        psyz_host_core = lead_idx() ^ 1;
+#endif
+        if (soft_core() == lead_idx()) RT_LOG("gpu: the helper is on the worker's core");
+    }
+    job_bands(hi - 1, hi, front_arena + FRONT_ARENA, HELPER_ARENA);
+    __atomic_fetch_add(&helped, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&worker_waits, __ATOMIC_SEQ_CST)) plat_gpu_kick();
+    return 1;
+}
+void rt_gpu_helper(volatile int* stop) {
+    int first = 1;
+    while (!*stop)
+        if (!helper_band(&first)) plat_gpu_helper_wait();
+}
+/* `job`, all of it */
+static void job_draw(void) {
+    const int bands = (job.h + FRONT_BAND - 1) / FRONT_BAND;
+    __atomic_store_n(&in_order, 0, __ATOMIC_RELAXED);
+    if (!helper_on) {
+        job_bands(0, bands, front_arena, FRONT_ARENA);
+        return;
+    }
+    __atomic_store_n(&helped, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&hand, job.number << 16 | (uint32_t)bands << 8, __ATOMIC_RELEASE);
+    plat_gpu_helper_wake();
+    uint32_t w = __atomic_load_n(&hand, __ATOMIC_RELAXED);
+    for (;;) {
+        const int lo = (int)(w & 0xFF), hi = (int)(w >> 8 & 0xFF), n = (hi - lo + 1) / 2;
+        if (lo >= hi) break;
+        if (!__atomic_compare_exchange_n(&hand, &w, w + (uint32_t)n, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
+        job_bands(lo, lo + n, front_arena, FRONT_ARENA);
+        w = __atomic_load_n(&hand, __ATOMIC_RELAXED);
+    }
+    const uint32_t its = (uint32_t)bands - (w >> 8 & 0xFF); /* bands it took */
+    if (__atomic_load_n(&helped, __ATOMIC_ACQUIRE) == its) return;
+    plat_gpu_boost_helper(1);
+    __atomic_store_n(&worker_waits, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&helped, __ATOMIC_SEQ_CST) != its) plat_gpu_idle();
+    __atomic_store_n(&worker_waits, 0, __ATOMIC_RELAXED);
+    plat_gpu_boost_helper(0);
+}
+/* the collected primitives as `job`, drawn; 0: they are to be drawn in order */
+static int front_draw(Parser* p, FrontList q, uint32_t now) {
+    if (!Draw_FrontBegin(&q, front_arena)) return 0;
+    job = q;
+    job_draw();
+    for (int b = 0, e; in_order >> b; b = e + 1) { /* (an arena was full: these rows in order) */
+        for (e = b; in_order >> e & 1; e++) {}
+        if (e == b) continue;
+        Draw_SetBand(p->ay0 + b * FRONT_BAND, p->ay0 + e * FRONT_BAND - 1);
+        if (q.fill) {
+            const uint32_t c = p->fill_colour;
+            Draw_ClearImage(&p->fill_rect, c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+        }
+        front_in_order(q.n, now, (1u << e) - (1u << b));
+    }
+    apply_band(p);
+    return 1;
+}
+
+/* the collected primitives as a list for Draw_FrontBegin, and the fill that waits */
+static FrontList front_list(const Parser* p, int n) {
+    FrontList q = {(const u32*)lbuf, LBUF_MASK, front_prim, n};
+    const uint32_t c = p->fill_colour;
+    q.fill = p->fill;
+    q.colour = (u16)((c >> 3 & 0x1F) | (c >> 11 & 0x1F) << 5 | (c >> 19 & 0x1F) << 10);
+    return q;
+}
+#ifdef RT_FRONT_CHECK
+/* (development) each batch (of FRONT_MIN and more: fewer are drawn in order
+ * anyway) drawn both ways: the first pixel that is another one, and the
+ * primitives that drew it; and now and then how many there were. It takes 2 MB
+ * more of plat_alloc's than rt_mem_bytes tells, so no save states with it. */
+uint32_t g_rt_front_batches, g_rt_front_prims, g_rt_front_bad, g_rt_front_not, g_rt_front_helped;
+static void front_check(Parser* p, int n, uint32_t now) {
+    u16 *const was = check_was, *const want = check_want;
+    const size_t size = VRAM_W * VRAM_H * 2;
+    if (!was || !want) rt_fatal("FRONT: no memory for the check");
+    const FrontList q = front_list(p, n);
+    const int fill = p->fill;
+    g_rt_front_prims += (uint32_t)n;
+    if (++g_rt_front_batches % 100 == 0)
+        printf("FRONT frame %u: %u batches, %u differ, %u could only be drawn in order, %u bands were the helper's\n",
+               (unsigned)rt_frame_count(), (unsigned)g_rt_front_batches, (unsigned)g_rt_front_bad, (unsigned)g_rt_front_not,
+               (unsigned)g_rt_front_helped);
+    memcpy(was, g_rt_vram, size);
+    fill_now(p);
+    front_in_order(n, now, ~0u);
+    memcpy(want, g_rt_vram, size);
+    memcpy(g_rt_vram, was, size);
+    if (front_draw(p, q, now)) {
+        if (in_order) g_rt_front_not++;
+        if (helper_on) g_rt_front_helped += helped;
+    } else {
+        g_rt_front_not++;
+        p->fill = fill;
+        fill_now(p);
+        front_in_order(n, now, ~0u);
+    }
+    if (!memcmp(want, g_rt_vram, size)) return;
+    int at = 0, bad = 0;
+    for (int i = VRAM_W * VRAM_H - 1; i >= 0; i--)
+        if (g_rt_vram[i] != want[i]) at = i, bad++;
+    g_rt_front_bad++;
+    printf("FRONT frame %u: %d pixels differ in %d primitives, at %d,%d: %04X, it should be %04X\n",
+           (unsigned)rt_frame_count(), bad, n, at % VRAM_W, at / VRAM_W, g_rt_vram[at], want[at]);
+    memcpy(g_rt_vram, was, size);
+    for (int i = 0; i < n && g_rt_front_bad < 8; i++) {
+        const FrontPrim keep = front_prim[0], one = front_prim[i];
+        g_rt_vram[at] = 0x1234;
+        front_prim[0] = one;
+        front_in_order(1, now, ~0u);
+        front_prim[0] = keep;
+        if (g_rt_vram[at] == 0x1234) continue;
+        printf("  %d state %08X:", i, (unsigned)one.state);
+        for (int k = 0; k < packet_len(lbuf[one.at & LBUF_MASK]); k++) printf(" %08X", (unsigned)lbuf[(one.at + k) & LBUF_MASK]);
+        printf(" -> %04X\n", g_rt_vram[at]);
+    }
+    memcpy(g_rt_vram, want, size);
+}
+#endif
+static uint32_t front_lists; /* counts them */
+/* draws what was collected, and the rasterizer's state is the parser's again */
+static __attribute__((noinline)) void front_flush(Parser* p, int n) {
+    const uint32_t now = p->e2 | (p->tpage & 0x1FF) << 20;
+    front_state(now);
+    if (!n) return;
+    front_lists++;
+    int drawn = 0;
+    if (n >= FRONT_MIN) {
+#ifdef RT_FRONT_CHECK
+        front_check(p, n, now);
+        drawn = 1;
+#else
+        drawn = front_draw(p, front_list(p, n), now);
+        if (drawn) p->fill = 0;
+#endif
+    }
+    if (!drawn) {
+        fill_now(p);
+        front_in_order(n, now, ~0u);
+    }
+    area_drawn(p);
+}
+/* whether a primitive may read what is drawn: a palette or a texture in the
+ * draw area, or one that goes over VRAM's right side (it goes on at the left,
+ * a row further down) */
+static inline int clut_reads(const Parser* p, uint32_t tpage, uint32_t clut) {
+    const int bpp = tpage >> 7 & 3, x = (int)(clut & 0x3F) * 16, y = (int)(clut >> 6), n = bpp ? 256 : 16;
+    return bpp < 2 && (x + n > VRAM_W || (x <= p->ax1 && y >= p->ay0 && y <= p->ay1 && x + n > p->ax0));
+}
+static inline int page_reads(const Parser* p, uint32_t tpage) {
+    const int bpp = tpage >> 7 & 3;
+    return (int)(tpage & 15) + (bpp == 0 ? 1 : bpp == 1 ? 2 : 4) > 16 || samples_draw_area(p, tpage);
+}
+/* whether frameskip drops the primitives into this area (as exec_packet_) */
+static int front_dropped(void) {
+    if (!fs_max || fs_cur < 0 || !fs_buf[fs_cur].shown) return 0;
+    if (fs_skipping) fs_buf[fs_cur].stale = fs_dropped = 1;
+    else fs_drew = 1;
+    return fs_skipping;
+}
+/* Whether a primitive with this texture page and palette can be collected.
+ * other: it is not the page of the last one that could. */
+static __attribute__((noinline)) int front_takes(const Parser* p, uint32_t tpage, uint32_t clut, uint32_t other) {
+    if (clut_reads(p, tpage, clut & 0x7FFF)) return 0;
+    return !other || (!page_reads(p, tpage) && Draw_FrontPage((int)tpage, front_lists));
+}
+/* a word of a list that is not a primitive's, after the n that were collected;
+ * how many of these there are then */
+static __attribute__((noinline)) int front_word(Parser* p, uint32_t w, int n) {
+    const uint32_t c = w >> 24;
+    if (p->cmd_len || p->poly_line || p->xfer_in || (c != 0xE1 && c != 0x00)) { /* (E1 is kept with each primitive) */
+        front_flush(p, n);
+        n = 0;
+    }
+    gp0_exec(p, w);
+    return n;
+}
+/* At a Q_LIST, front to back: the primitives are collected (front_prim up to
+ * `f`) with the state they were sent with, and everything else done after what
+ * came before it is drawn. */
+static void list_front(Parser* p) {
+    static const uint8_t poly_words[8] = {4, 7, 5, 9, 6, 9, 8, 12}; /* by the command's bits 2..4 */
+    static uint32_t whole[256];
+    const uint32_t* const buf = lbuf;
+    FrontPrim *const f0 = front_prim, *f = f0;
+    uint32_t r = lbuf_r;
+    uint32_t seen = ~0u; /* the last texture page and palette looked at: fine */
+    uint32_t state = p->e2 | (p->tpage & 0x1FF) << 20;
+    int inside = p->cmd_len || p->poly_line || p->xfer_in; /* in a longer command */
+    for (;;) {
+        const uint32_t end = __atomic_load_n(&lbuf_w, __ATOMIC_ACQUIRE);
+        while (r != end) {
+            /* packets up to the ring's end or the last there is */
+            uint32_t at = r & LBUF_MASK;
+            const uint32_t stop = end - r < LBUF_WORDS - at ? at + (end - r) : LBUF_WORDS, from = at;
+            while (at < stop) {
+                const uint32_t n = buf[at++];
+                if (n == LIST_END) {
+                    front_flush(p, (int)(f - f0));
+                    list_ends(p);
+                    lbuf_publish(r + (at - from));
+                    return;
+                }
+                const uint32_t* w = buf + at;
+                if (at + n > LBUF_WORDS) { /* (it goes on at the ring's start) */
+                    for (uint32_t k = 0; k < n; k++) whole[k] = buf[(at + k) & LBUF_MASK];
+                    w = whole;
+                }
+                at += n;
+                const uint32_t* const we = w + n;
+                do {
+                    const uint32_t c = *w >> 24;
+                    uint32_t len = 0;
+                    if (c == 0xE2 && !inside) {
+                        p->e2 = *w++ & 0xFFFFF;
+                        state = (state & ~0xFFFFFu) | p->e2;
+                        continue;
+                    }
+                    if (c - 0x20 < 0x20) len = poly_words[c >> 2 & 7];
+                    else if ((c - 0x40 < 0x20 && !(c & 0xC)) || c - 0x60 < 0x20) len = (uint32_t)packet_len(*w);
+                    if (len - 1 >= (uint32_t)(we - w) || inside) { /* (none, or one in two packets) */
+                        f = f0 + front_word(p, *w++, (int)(f - f0));
+                        if (f == f0) seen = ~0u;
+                        state = p->e2 | (p->tpage & 0x1FF) << 20;
+                        inside = p->cmd_len || p->poly_line || p->xfer_in;
+                        continue;
+                    }
+                    if (f == f0 && front_dropped()) { /* (it is the same for all of a batch) */
+                        w += len;
+                        continue;
+                    }
+                    f->at = at - (uint32_t)(we - w);
+                    f->state = state;
+                    f->bands = helper_on ? front_bands((const u32*)w) : ~0u;
+                    f++;
+                    if ((c & 4) && c - 0x40 >= 0x20) {
+                        const uint32_t page = c >= 0x60 ? p->tpage << 16 : c & 0x10 ? w[5] : w[4];
+                        const uint32_t look = (page & 0x1FF0000) | w[2] >> 16;
+                        if (look != seen) {
+                            const uint32_t last = seen;
+                            seen = look;
+                            if (!front_takes(p, look >> 16, look & 0xFFFF, (look ^ last) >> 16)) {
+                                /* what is before it, then it, in order */
+                                const FrontPrim own = *--f;
+                                front_flush(p, (int)(f - f0));
+                                *f0 = own;
+                                front_flush(p, 1);
+                                f = f0;
+                                seen = ~0u;
+                            }
+                        }
+                    }
+                    if (f == f0 + FRONT_PRIMS) {
+                        front_flush(p, (int)FRONT_PRIMS);
+                        f = f0;
+                        seen = ~0u; /* (the next list needs the page, too) */
+                    }
+                    w += len;
+                } while (w < we);
+            }
+            r += at - from;
+        }
+        if (f == f0 || __atomic_load_n(&lbuf_wait, __ATOMIC_SEQ_CST) || !async_on) {
+            front_flush(p, (int)(f - f0)); /* (a list longer than lbuf, in pieces) */
+            f = f0;
+            seen = ~0u;
+            lbuf_publish(r);
+        }
+        if (!async_on) return;
+        plat_gpu_idle();
+    }
+}
+
 /* on the worker, at a Q_LIST: the next walked list from lbuf */
 static void list_draw(Parser* p) {
+    const int front = __atomic_load_n(&front_on, __ATOMIC_RELAXED) && rt_frame_count() != trace_frame;
+    if (front != front_now) {
+        fill_now(p); /* (it waits only for a list that is drawn front to back) */
+        Draw_FrontForget(); /* (off: what is written is not followed; on: what was) */
+    }
+    front_now = front;
+    if (front) {
+        list_front(p);
+        return;
+    }
     uint32_t r = lbuf_r;
     for (;;) {
         const uint32_t end = __atomic_load_n(&lbuf_w, __ATOMIC_ACQUIRE);
         if (r == end) { /* the walker is behind (it seldom is: it outranks this) */
             __atomic_store_n(&lbuf_r, r, __ATOMIC_RELEASE);
+            if (!async_on) return;
             plat_gpu_idle();
             continue;
         }
         while (r != end) {
             const uint32_t n = lbuf[r & LBUF_MASK];
             if (n == LIST_END) {
+                list_ends(p);
                 lbuf_publish(r + 1);
                 return;
             }
@@ -1103,9 +1593,12 @@ void rt_gpu_worker(volatile int* stop) { rt_gpu_worker_n(stop, 1); }
 
 /* ---- recording the command stream (rt_gpu_record) and replaying it
  * (rt_gpu_bench): the same frames through the rasterizer on any machine ----
- * File: "TPMG" u32 version, then VRAM (1 MB), then [kind, value] pairs.
+ * File: "TPMG" u32 version, then VRAM (1 MB), then [kind, value] pairs; a
+ * list out of the game's ordering tables has a Q_LIST 1 before and a Q_LIST 0
+ * after it.
  * (rec_f: with the list state above) */
 static uint32_t rec_from, rec_to;
+static int rec_started;
 static void rec_put(uint32_t kind, uint32_t v) {
     if (!rec_f) return;
     uint32_t f = rt_frame_count();
@@ -1116,9 +1609,8 @@ static void rec_put(uint32_t kind, uint32_t v) {
         RT_LOG("gpu: recording done");
         return;
     }
-    static int started;
-    if (!started) {
-        started = 1;
+    if (!rec_started) {
+        rec_started = 1;
         gpu_drain();
         const uint32_t hdr[2] = {0x47504D54u, 1};
         fwrite(hdr, 4, 2, rec_f);
@@ -1129,6 +1621,7 @@ static void rec_put(uint32_t kind, uint32_t v) {
 }
 void rt_gpu_record(const char* path, uint32_t from, uint32_t frames) {
     rec_f = fopen(path, "wb");
+    rec_started = 0;
     rec_from = from;
     rec_to = from + frames;
 }
@@ -1138,6 +1631,9 @@ void rt_gpu_record(const char* path, uint32_t from, uint32_t frames) {
  * leaves is the recording's last frame. */
 /* 5: everything, through the per-row span dispatch (the old path) */
 void rt_gpu_bench_mode(int skip) {
+    /* 20: lists front to back */
+    rt_gpu_set_front_to_back(skip == 20);
+    if (skip == 20) skip = 0;
     /* 6: everything, row loops but no pre-modulated palettes; 7: the per-row
      * dispatch with texels from internal RAM (timing only) */
     psyz_tex_rows = skip == 5 || skip == 7 ? 0 : skip == 6 ? 2 : 1;
@@ -1151,18 +1647,52 @@ void rt_gpu_bench_mode(int skip) {
     }
 #endif
 }
+/* a recorded list as the walker leaves it in lbuf, a command a packet: how
+ * many entries of the recording it was */
+static uint32_t bench_list(const uint32_t* e, uint32_t n) {
+    uint32_t w = lbuf_w, i = 0;
+    while (i < n && e[2 * i] != Q_LIST) {
+        const uint32_t c = e[2 * i + 1] >> 24;
+        uint32_t len = (uint32_t)packet_len(e[2 * i + 1]);
+        if (c >= 0xA0 && c < 0xE0) len = n; /* (transfers, polylines: in one) */
+        if (c >= 0x40 && c < 0x60 && (c & 8)) len = n;
+        if (len > n - i) len = n - i;
+        uint32_t k = 0;
+        while (k < len && k < 255 && e[2 * (i + k)] == Q_GP0) k++, lbuf[(w + k) & LBUF_MASK] = e[2 * (i + k) - 1];
+        if (k) lbuf[w & LBUF_MASK] = k, w += k + 1;
+        i += k ? k : 1;
+    }
+    lbuf[w & LBUF_MASK] = LIST_END;
+    lbuf_w = w + 1;
+    return i;
+}
+/* VRAM as it was when the recording began; the textures made from it that are
+ * still right stay */
+static void bench_vram(const uint16_t* was) {
+    for (int i = 0; i < 256; i++) {
+        const int x = (i & 15) * 64, y = (i >> 4) * 32;
+        int same = 1;
+        for (int k = y; k < y + 32; k++) {
+            uint16_t* const row = g_rt_vram + k * VRAM_W + x;
+            if (memcmp(row, was + k * VRAM_W + x, 128)) memcpy(row, was + k * VRAM_W + x, 128), same = 0;
+        }
+        if (!same) Draw_FrontWritten(x, y, 64, 32);
+    }
+}
 uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
     if (words < 2 + VRAM_W * VRAM_H / 2 || rec[0] != 0x47504D54u) return 0;
     if (!gpu_alloc()) return 0;
     gpu_reset();
+    gpu_alloc_front();
     const uint32_t* e = rec + 2 + VRAM_W * VRAM_H / 2;
     const uint32_t n = (words - (uint32_t)(e - rec)) / 2;
     uint32_t vblanks = 0;
     const int saved = timing_packets;
     timing_packets = 0;
     uint64_t total = 0;
-    for (int k = 0; k < reps; k++) {
-        memcpy(g_rt_vram, rec + 2, VRAM_W * VRAM_H * 2);
+    for (int k = front_on ? -1 : 0; k < reps; k++) { /* (-1: not timed, for the textures; the game has them) */
+        if (k == 0) total = 0;
+        bench_vram((const uint16_t*)(rec + 2));
         Draw_Reset();
         Parser* p = &P[soft_core()];
         memset(p, 0, sizeof *p);
@@ -1170,9 +1700,17 @@ uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
         p->ay1 = VRAM_H - 1;
         const uint64_t t0 = plat_time_us();
         for (uint32_t i = 0; i < n; i++) {
-            if (e[2 * i] == Q_GP0) gp0_exec(p, e[2 * i + 1]);
+            if (e[2 * i] == Q_LIST && e[2 * i + 1] && front_on && !async_on) {
+                const uint64_t t1 = plat_time_us();
+                i += bench_list(e + 2 * i + 2, n - i - 1);
+                total -= plat_time_us() - t1;
+                list_draw(p);
+            } else if (e[2 * i] == Q_GP0) gp0_exec(p, e[2 * i + 1]);
             else if (e[2 * i] == Q_GP1) gp1_exec(p, e[2 * i + 1]);
-            else if (k == 0) vblanks++;
+            else if (e[2 * i] == Q_VBLANK) {
+                fill_now(p);
+                vblanks += k == 0;
+            }
         }
         total += plat_time_us() - t0;
     }
@@ -1225,6 +1763,7 @@ void gpu_present(void) {
         __atomic_store_n(&vbl_queued, vbl_queued + 1, __ATOMIC_RELEASE);
         plat_gpu_kick();
     } else {
+        fill_now(&P[0]);
         d.stale = 0;
         plat_display_ready(&d);
     }

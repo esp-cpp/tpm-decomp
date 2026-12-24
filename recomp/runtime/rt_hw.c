@@ -106,6 +106,7 @@ static void dma_gpu(void) {
             if (hdr & 0x800000u) break; /* 0xFFFFFF: end of list */
             addr = hdr & 0x1FFFFCu;
         }
+        gpu_list_sent();
     } else {
         uint32_t words = mode == 1 ? (dma_bcr[2] & 0xFFFF) * (dma_bcr[2] >> 16)
                                    : (dma_bcr[2] & 0xFFFF ? dma_bcr[2] & 0xFFFF : 0x10000);
@@ -416,6 +417,7 @@ void hw_reset(void) {
     gpu_reset();
     cd_reset();
     mdec_reset();
+    gpu_alloc_front(); /* (it can do without) */
 }
 
 /* VSync(-1) twice in a row with no vblank and almost no time between, from
