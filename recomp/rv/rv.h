@@ -80,8 +80,9 @@ extern uint32_t g_rv_count[2][1 << 19];
 /* The game's pointers are the host's: guest RAM is at RT_PTR(0) (recomp_rt.h), the scratchpad at g_scratch. What the
  * executable has as constants becomes one when it is translated: a LUI of RAM or of the scratchpad (rv_host), and the
  * words of its data (rv_relocate). Not the bare LUI 0x8000 (the sign bit: the compiler's check of divisions, flags)
- * and the library's 0x1F80 (its registers). */
-#define RV_RAW_LUI(pc, w) (W_IMM(w) == -0x8000 || (((w) & 0xFFFF) == 0x1F80 && (pc) >= 0x80060000u && (pc) < 0x80080000u))
+ * and the library's 0x1F80 (its registers). 0x8005AA24: func_8005A7E4 has it in the place of an address, as a number that is
+ * greater than 0, which an address of RAM is not (0x8005AA10 in config/ptr_sites.us.txt). */
+#define RV_RAW_LUI(pc, w) (W_IMM(w) == -0x8000 || (((w) & 0xFFFF) == 0x1F80 && (((pc) >= 0x80060000u && (pc) < 0x80080000u) || (pc) == 0x8005AA24u)))
 static inline uint32_t rv_host(uint32_t v) {
     if (v - 0x80000000u <= RAM_SIZE) return RT_PTR(0) + (v - 0x80000000u); /* (the end too: loops', the first $sp) */
     if (v - 0x1F800000u <= SCRATCH_SIZE) return (uint32_t)(uintptr_t)g_scratch + (v - 0x1F800000u);
@@ -92,10 +93,11 @@ static inline uint32_t rv_guest(uint32_t t) { return t - RT_PTR(0) < RAM_SIZE ? 
  * shows are config/ptr_sites.us.txt's: what makes an address of 24 bits again puts RV_PTR24 over it, what adds a top
  * byte takes the host's away, and a branch that tells an address (KSEG0's are negative) from a number asks for bit 30.
  * Some flags are KSEG0's top bit itself: it is put on where such an address is loaded or stored, and off for accesses.
+ * Bits that are ORed into a number while an address is XORed with it are the number's.
  * RAM and the scratchpad are in the same 16 MB, the first 8 of them (a list's end has bit 23 set), RAM in the first
  * 4 (some of its addresses are kept in 22 bits). */
 #define RV_PTR24 (RT_PTR(0) & 0xFF000000u)
-enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK, P_MARKED };
+enum { P_NONE, P_POINTER, P_TAG_RS, P_TAG_RT, P_LINK, P_SIGN, P_MARK, P_MARKED, P_MIXED };
 int rv_ptr_site(uint32_t pc);
 /* rv_rt.c, called by the code */
 void rv_cexec(uint32_t pc);              /* one instruction */

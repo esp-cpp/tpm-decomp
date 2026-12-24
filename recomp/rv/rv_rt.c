@@ -124,7 +124,7 @@ int rv_ptr_site(uint32_t pc) {
     return listed(rv_ptr24_at, RV_PTR24_AT_N, pc) ? P_POINTER : listed(rv_tag_at, RV_TAG_AT_N, pc) ? P_TAG_RS :
            listed(rv_tag_at, RV_TAG_AT_N, pc + 1) ? P_TAG_RT : listed(rv_link_at, RV_LINK_AT_N, pc) ? P_LINK :
            listed(rv_sign_at, RV_SIGN_AT_N, pc) ? P_SIGN : listed(rv_mark_at, RV_MARK_AT_N, pc) ? P_MARK :
-           listed(rv_marked_at, RV_MARKED_AT_N, pc) ? P_MARKED : P_NONE;
+           listed(rv_marked_at, RV_MARKED_AT_N, pc) ? P_MARKED : listed(rv_mixed_at, RV_MIXED_AT_N, pc) ? P_MIXED : P_NONE;
 }
 
 /* ---- where the code is ---- */
@@ -342,6 +342,7 @@ static int exec(uint32_t pc, uint32_t w, uint32_t* v) {
             const int p = rv_ptr_site(pc);
             *v = rv_alu(w, p == P_TAG_RS ? a & 0xFFFFFF : a, p == P_TAG_RT ? b & 0xFFFFFF : b);
             if (*v && p == P_POINTER) *v |= RV_PTR24;
+            if (p == P_MIXED) *v = ((a ^ g_cpu.r[28]) | b) ^ g_cpu.r[28];
             return 1;
         }
         }

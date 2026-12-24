@@ -244,6 +244,16 @@ s32 func_800253D4(u32 xy0, u32 xy1, u32 xy2);
 #define INTO_LIST(FIRST, P, WORDS, DEPTH) \
     ((P)[0] = D_80088A14[DEPTH] | (WORDS) << 24, D_80088A14[DEPTH] = TAG(0, FIRST))
 #define IN_LIST(DEPTH) ((DEPTH) < 0 ? 0 : (DEPTH) < 1038 ? (DEPTH) : 1037)
+/* A point's color. D_8007A044 has 15 points and 14 colors: the last one's is the word behind the table, the address of
+ * the points. That is a color, too (0x079F80), and here it is the same one. */
+static inline u32 pointColor(u32 color) {
+#ifdef TPM_PORT
+    if (color - (u32)g_ram < 0x200000) {
+        color = color - (u32)g_ram + 0x80000000;
+    }
+#endif
+    return color;
+}
 /* its matrix is there where it is */
 #define TO_PLACE(S) \
     ((S)->matrix.t[0] = (S)->at.x, (S)->matrix.t[1] = (S)->at.y, (S)->matrix.t[2] = (S)->at.z)
@@ -278,11 +288,11 @@ void func_800253F8(SmallModel* model, Shot* s) {
         s32 c = face >> 16 & 0xFF;
         if (face < 0 || func_800253D4(xy[a], xy[b], xy[c]) < 0) {
             PACKET(p, 6);
-            p[1] = model->colors[a] | 0x30000000;
+            p[1] = pointColor(model->colors[a]) | 0x30000000;
             p[2] = xy[a];
-            p[3] = model->colors[b];
+            p[3] = pointColor(model->colors[b]);
             p[4] = xy[b];
-            p[5] = model->colors[c];
+            p[5] = pointColor(model->colors[c]);
             p[6] = xy[c];
         }
     }

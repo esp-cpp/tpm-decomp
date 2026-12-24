@@ -6,6 +6,8 @@
 #   mark      it loads or stores an address whose top bit (KSEG0's) is a flag: with it
 #   marked    an access through such an address: without it
 #   link      it stores an address as a packet's link: the low 24 bits
+#   mixed     an `or` into a number that $gp (an address or a color) is XORed with and will be again: the bits are the
+#             number's (KSEG0's addresses have none of them, the host's do)
 0x80011400 pointer
 0x80011440 pointer
 0x800116C4 pointer
@@ -105,6 +107,7 @@
 0x800515D8 pointer
 0x80052D94 pointer
 0x80052DA4 pointer
+0x80052E30 tag rt
 0x80052F04 marked
 0x80052F08 marked
 0x80052F0C marked
@@ -116,6 +119,8 @@
 0x800532AC sign
 0x80053324 marked
 0x80053328 marked
+0x8005339C pointer
+0x800533A4 sign
 0x800533C0 marked
 0x800533D4 sign
 0x800533E4 marked
@@ -129,6 +134,7 @@
 0x80053624 pointer
 0x80053640 pointer
 0x80053670 marked
+0x800536B8 mixed
 0x8005379C sign
 0x80053BA0 sign
 0x80053CF4 sign
@@ -161,6 +167,7 @@
 0x80056D94 pointer
 0x80056DAC link
 0x800590C8 pointer
+0x8005AA10 sign
 0x8005AA1C pointer
 0x8005B834 tag rt
 0x8005B874 tag rt

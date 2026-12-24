@@ -1,9 +1,12 @@
 #!/bin/bash
 # cmp.sh FRAMES EVERY [ref args]: ref.elf against rv.elf (build.sh), the first line that differs
-W=${WORK:-$(cd "$(dirname "$0")/../../.." && pwd)/build/rv-bench}; H=$(cd "$(dirname "$0")" && pwd)
-for e in ref$X rv$X; do
-  mkdir -p $W/run/c-$e
-  python3 -I - "$W/run/args.txt" "$W/run/c-$e/args.txt" $1 $2 $e <<'PY'
+#   CASE=L1 DISC=<disc.bin> cmp.sh 5000 50     in a case of cases.py's (without it: what is in run/args.txt)
+D=$(cd "$(dirname "$0")/../../.." && pwd); W=${WORK:-$D/build/rv-bench}; H=$(cd "$(dirname "$0")" && pwd); from=$W/run/args.txt
+[ -z "$CASE" ] || { from=$W/run/cases/$CASE/args.txt; python3 -I "$H/cases.py" "${EXE:-$D/disks/us/SLUS_008.84}" "${DISC:?the disc image}" "$W/run/cases" "$CASE" || exit 1; }
+O=$X; X=$X${CASE:+-$CASE} # (a folder for each)
+for e in ref$O rv$O; do
+  mkdir -p $W/run/c-$e${CASE:+-$CASE}
+  python3 -I - "$from" "$W/run/c-$e${CASE:+-$CASE}/args.txt" $1 $2 $e <<'PY'
 import sys
 a=open(sys.argv[1]).read().split('\n')
 for k,v in (('--frames',sys.argv[3]),('--every',sys.argv[4]),('--vram','out.vram')): a[a.index(k)+1]=v
@@ -20,7 +23,7 @@ if os.environ.get('PLAY'):
     for _ in range(56): a=[x for x in a if x]+['--press','%d:%#x'%(f,random.choice([0x10,0x20,0x40,0x80,0x90,0x30])|random.choice([0,0,0x4000,0x8000,0x2000,0x1000,0x800,0x400]))]; f+=random.choice([12,12,25,60])
 open(sys.argv[2],'w').write('\n'.join(x for x in a if x)+'\n')
 PY
-  timeout ${T:-300} $H/run.sh $W/$e.elf $W/run/c-$e > $W/run/c-$e/log 2>&1 &
+  timeout ${T:-300} $H/run.sh $W/$e.elf $W/run/c-$e${CASE:+-$CASE} > $W/run/c-$e${CASE:+-$CASE}/log 2>&1 &
 done; wait
 python3 -I - $W/run/c-ref$X/log $W/run/c-rv$X/log <<'PY'
 import sys
@@ -35,7 +38,7 @@ g=lambda X:sum(float(x[13]) for x in X[:min(len(R),len(V))] if len(x)>13)
 print('instructions: ref %.0f M, rv %.0f M; without drawing, sound, disc: ref %.0f M, rv %.0f M'%(s(R),s(V),g(R),g(V)))
 PY
 grep -vE '^F ' $W/run/c-rv$X/log | tail -${L:-4} | cut -c1-170
-if [ -n "$IO" ]; then python3 -I - $W/run/c-ref/io.txt $W/run/c-rv/io.txt <<'PY'
+if [ -n "$IO" ]; then python3 -I - $W/run/c-ref$X/io.txt $W/run/c-rv$X/io.txt <<'PY'
 import sys
 a,b=[open(f,errors='ignore').read().split('\n') for f in sys.argv[1:3]]
 for i,(x,y) in enumerate(zip(a,b)):
@@ -44,7 +47,7 @@ for i,(x,y) in enumerate(zip(a,b)):
 else: print('hardware accesses: the same', min(len(a),len(b)), len(a), len(b))
 PY
 fi
-if [ -n "$RAM" ]; then python3 -I - $W/run/c-ref/ram.bin $W/run/c-rv/ram.bin <<'PY'
+if [ -n "$RAM" ]; then python3 -I - $W/run/c-ref$X/ram.bin $W/run/c-rv$X/ram.bin <<'PY'
 import sys,struct
 A,B=[open(f,'rb').read() for f in sys.argv[1:3]]; Z=514*4; seen=set()
 a0,b0=[open(f+'.0','rb').read() for f in sys.argv[1:3]]
