@@ -16,6 +16,7 @@
 
 #include "../rv.h"
 #include "../../runtime/rt_internal.h"
+#include "../../runtime/rt_platform.h"
 
 #define STACK 0x800u /* (nobody looks at that much below $sp; no frame is deeper) */
 enum { MOST = 1200, W = (RAM_SIZE + SCRATCH_SIZE) / 4 };
@@ -25,12 +26,16 @@ extern uint8_t g_rv_kept[]; /* (link.ld: src's KEPT variables) */
 #define g_rt_rand_seed g_rt_rand_page[0]
 #define g_io_writes (g_rt_rand_page + 1) /* (bench_main.c) */
 int g_rv_trials;           /* of each call that gets some */
+uint32_t g_rv_late;        /* --late FRAME: before it, functions nobody calls get no trials (--sets from a real game need its level) */
 uint32_t g_rv_only[1200];   /* these functions; none: all */
 int g_rv_nonly;
 static uint32_t calls[MOST], compared[MOST], bad[MOST], tried[MOST], valid[MOST], tbad[MOST];
 static uint32_t registers[MOST], ended[MOST][5]; /* (differences there; how trials ended) */
 static uint32_t null_at[MOST][6];                /* where the original read through a null pointer in trials */
+#ifndef SHOWN
 #define SHOWN 12u    /* differences of a function that are printed; all are counted */
+#define MOST_BAD 200u /* so many, and it gets no more trials */
+#endif
 static int quiet;
 static int inside; /* (what it calls is not tested in there) */
 static uint32_t mem[5][W]; /* before, the C's, the original's, a trial's start, after */
@@ -60,7 +65,7 @@ void rv_trial_trap(uint32_t cause, uint32_t why, uint32_t v) { /* (crt0.S: whate
 static const struct { uint32_t a; const char* args; } asks[] = {
 #define X(a, args) {0x##a, args},
     RV_LIB(X)
-    X(8006044C, "vv") X(80060D38, "v") X(80067FB4, "v") X(80068090, "v") X(800682CC, "v") X(80068568, "vsv") X(80068734, "vvv") X(80068928, "vvv")
+    X(8006044C, "vv") X(80060D38, "v") X(80061934, "v") X(80067FB4, "v") X(80068090, "v") X(800682CC, "v") X(80068568, "vsv") X(80068734, "vvv") X(80068928, "vvv")
     X(80068B1C, "vsvvv") X(80068D3C, "vsvvv") X(80068F5C, "vsvvvv") X(800691BC, "v") X(800691D0, "vvv") X(800692EC, "vsv") X(800694F4, "vs")
     X(800696B0, "v") X(8006973C, "v") X(80160C7C, "vv")
 #undef X
@@ -248,6 +253,10 @@ static void rest_back(const Rest* r) {
 /* (the address of a variable of the C's: in a trial, or in a call in place) */
 static int on_c_stack(uint32_t v) { return v - CODE_FN(stack) < sizeof stack || v - (CODE_FN(__builtin_frame_address(0)) - 0x4000) < 0x8000; }
 /* memory now (the original's) against mem[1] (the C's); from: mem[] of before; what: "call 5" */
+/* --ignore 800B7810: a word that is not compared (known to be garbage: what an original function leaves of its stack) */
+static uint32_t ignored[40];
+static int nignored;
+void rv_check_ignore(uint32_t a) { if (nignored < 40) ignored[nignored++] = a & (RAM_SIZE - 4); }
 static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, uint32_t cv, const uint32_t* c, int from) {
     int d = h->result && v != cv;
     if (d) LOG("CHECK %08X, %s: result %08X, the C's %08X", (unsigned)h->addr, what, (unsigned)v, (unsigned)cv);
@@ -262,14 +271,16 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
         if (k == W) break;
         const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
         if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - STACK)) continue;
+        for (int q = 0; q < nignored; q++) if (ignored[q] == 4 * k) goto next;
         if (mem[1][k] - CODE_FN(g_rv_kept) < 256) continue; /* (the address of a KEPT variable; the original's is on the stack) */
-        /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC.., and the address of
+        /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC.., 0x1F800238.., and the address of
          * a variable of the caller's: only said) */
-        if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24 ||
+        if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24 || (4 * k - RAM_SIZE) - 0x238 < 0x10 ||
                                   (now - RT_PTR(sp - STACK) < STACK && (mem[1][k] - RT_PTR(sp - STACK) < STACK || on_c_stack(mem[1][k]))))) { registers[h - g_rv_hle]++; continue; }
         d++;
         LOG("CHECK %08X, %s: at %08X %08X, the C's %08X (before %08X)", (unsigned)h->addr, what,
                (unsigned)(k < RAM_SIZE / 4 ? 0x80000000u + 4 * k : 0x1F800000u + 4 * k - RAM_SIZE), (unsigned)now, (unsigned)mem[1][k], (unsigned)mem[from][k]);
+    next:;
     }
     return d;
 }
@@ -464,7 +475,7 @@ static void change(const RvHle* h, const Uses* u) {
 /* A trial's input: what is changed in memory and the arguments, and what the original did with it. One that reached
  * blocks nobody had is kept, and others go on from there. (Of one call: the memory is another one at the next) */
 typedef struct {
-    int n;
+    int n, group; /* (of the SETs) */
     struct { uint32_t a, v; uint8_t size; } m[24];
     uint32_t r[4];
     char text[160];
@@ -534,22 +545,49 @@ static void disturb(const Trace* t) {
         if (!touched) *(uint32_t*)a = rnd(3) ? rnd(0) : rnd(0x10000);
     }
 }
-/* --set 80086354.w=80086414: what a variable is in the trials (an address of RAM becomes the host's); 3.w=5: the fourth argument */
-static struct { uint32_t a, v; char size; } sets[400];
+/* --set 80086354.w=80086414: what a variable is in the trials (an address of RAM becomes the host's); 3.w=5: the fourth
+ * argument. --sets FILE: a line for each group of them, a name and then the SETs; a trial has one of the groups (a name
+ * "8003ACA4:near": only this function's have it) */
+#define SETS 120000
+#define GROUPS 1000
+static struct { uint32_t a, v; char size; } *sets;
 static int nsets, plain; /* (the call as it is: without them) */
+static struct { int from, to; uint32_t only; char name[24]; } groups[GROUPS];
+static int ngroups, group; /* (this trial's) */
 void rv_check_set(const char* s) {
     unsigned a, v;
     char size;
-    if (nsets < 400 && sscanf(s, "%x.%c=%x", &a, &size, &v) == 3) { sets[nsets].a = a; sets[nsets].size = size; sets[nsets++].v = rv_host(v); }
+    if (!sets) sets = malloc(SETS * sizeof *sets);
+    if (!ngroups) ngroups = 1;
+    if (nsets < SETS && sscanf(s, "%x.%c=%x", &a, &size, &v) == 3) { sets[nsets].a = a; sets[nsets].size = size; sets[nsets++].v = rv_host(v); }
+    groups[ngroups - 1].to = nsets;
+}
+void rv_check_sets(const char* name) {
+    static char line[12000];
+    FILE* const f = fopen(name, "r");
+    if (!f) { printf("FATAL: no %s\n", name); return; }
+    if (!ngroups) ngroups = 1; /* (the first one is that of --set, or none) */
+    while (fgets(line, sizeof line, f) && ngroups < GROUPS) {
+        char* t = strtok(line, " \n");
+        if (!t) continue;
+        unsigned only = 0;
+        if (strchr(t, ':') && sscanf(t, "%x:", &only) == 1) t = strchr(t, ':') + 1;
+        groups[ngroups].from = groups[ngroups].to = nsets;
+        groups[ngroups].only = only;
+        snprintf(groups[ngroups++].name, sizeof groups[0].name, "%s", t);
+        while ((t = strtok(NULL, " \n"))) rv_check_set(t);
+    }
+    fclose(f);
 }
 static void start(const Input* e, const Rest* r) {
     give(0);
     rest_back(r);
-    for (int k = 0; k < nsets && !plain; k++) if (sets[k].a >= 16) put(rv_host(sets[k].a), sets[k].v, sets[k].size == 'w' ? 4 : sets[k].size == 'h' ? 2 : 1);
+    for (int k = groups[e->group].from; k < groups[e->group].to && !plain; k++) if (sets[k].a >= 16) put(rv_host(sets[k].a), sets[k].v, sets[k].size == 'w' ? 4 : sets[k].size == 'h' ? 2 : 1);
     for (int k = 0; k < 4; k++) g_cpu.r[4 + k] = e->r[k];
     for (int k = 0; k < e->n; k++) put(e->m[k].a, e->m[k].v, e->m[k].size);
-    for (int k = 0; k < nsets && !plain; k++) if (sets[k].a < 16) *arg((int)sets[k].a) = sets[k].v;
+    for (int k = groups[e->group].from; k < groups[e->group].to && !plain; k++) if (sets[k].a < 16) *arg((int)sets[k].a) = sets[k].v;
     strcpy(changed, e->text);
+    group = plain ? 0 : e->group;
 }
 static int traced(int i, Input* e, const Rest* r) { /* 0: the original is all right with it */
     uint32_t v;
@@ -562,6 +600,7 @@ static int traced(int i, Input* e, const Rest* r) { /* 0: the original is all ri
 static int trial(int i, uint32_t n, const char* what) {
     const RvHle* const h = &g_rv_hle[i];
     uint32_t v = 0, cv = 0;
+    if (changed[0]) g_rt_rand_seed = rnd(0); /* (another rand() in each, or all trials of a call go the same way after one) */
     const Rest at = rest();
     g_rt_rand_page[3] = rnd(0) >> 3;
     take(3);
@@ -584,7 +623,7 @@ static int trial(int i, uint32_t n, const char* what) {
     valid[i]++;
     const int more = blocks_ran(i);
     char s[260];
-    snprintf(s, sizeof s, "%s %u changed%s", what, (unsigned)n, changed);
+    snprintf(s, sizeof s, "%s %u changed%s%s%s", what, (unsigned)n, groups[group].name[0] ? " " : "", groups[group].name, changed);
     if (e) {
         tbad[i]++;
         if (e == R_TRAP) LOG("CHECK %08X, %s: the C meets %s (%08X at %08X of the program: addr2line)", (unsigned)h->addr, s, how[e], (unsigned)trap_at, (unsigned)trap_pc);
@@ -603,8 +642,11 @@ static void trials(int i, uint32_t n, const Rest* r, const char* what, int count
     const RvHle* const h = &g_rv_hle[i];
     const Uses* const u = uses_of(i);
     const int synthetic = what[0] == 's';
+    static int mine[GROUPS];
+    int nmine = 0;
+    for (int k = 0; k < ngroups; k++) if (!groups[k].only || groups[k].only == h->addr) mine[nmine++] = k;
     nin = 1;
-    in[0].n = 0;
+    in[0].n = in[0].group = 0;
     in[0].text[0] = 0;
     for (int k = 0; k < 4; k++) in[0].r[k] = r->cpu.r[4 + k];
     for (int t = 0; synthetic; t++) { /* (other functions' arguments, until the original can do something with them) */
@@ -628,17 +670,19 @@ static void trials(int i, uint32_t n, const Rest* r, const char* what, int count
         if (!traced(i, &in[0], r)) break;
     }
     if (!synthetic) traced(i, &in[0], r);
-    for (int t = 0; t < count && tbad[i] < 200 && ended[i][R_ENDLESS] < 20 + valid[i] / 4; t++) {
+    for (int t = 0; t < count && tbad[i] < MOST_BAD && ended[i][R_ENDLESS] < 20 + valid[i] / 4; t++) {
         quiet = tbad[i] >= SHOWN;
         static Input e;
-        const Input* const from = &in[rnd(3) ? (uint32_t)nin - 1 - rnd((uint32_t)(nin > 3 ? 3 : nin)) : rnd((uint32_t)nin)];
+        const int each = nmine > 1 && t <= 3 * nmine; /* (each group as it is, then twice with a change) */
+        const Input* const from = each ? &in[0] : &in[rnd(3) ? (uint32_t)nin - 1 - rnd((uint32_t)(nin > 3 ? 3 : nin)) : rnd((uint32_t)nin)];
         e = *from;
+        if (nmine > 1 && from == &in[0]) e.group = mine[t % nmine];
         plain = !t && !synthetic;
         start(&e, r);
         plain = 0;
-        if (t || synthetic) for (int k = (int)rnd(3); k >= 0; k--) vary(h, u, &e); /* (first the call as it is: the only comparison for the hardware's) */
+        if (!(each && t <= nmine) && (t || synthetic)) for (int k = (int)rnd(3); k >= 0; k--) vary(h, u, &e); /* (first the call as it is: the only comparison for the hardware's) */
         snprintf(e.text, sizeof e.text, "%s", changed);
-        if (rnd(4)) disturb(&from->t);
+        if (rnd(4) && !(each && t <= nmine)) disturb(&from->t);
         if (trial(i, n, what) && nin < 12) {
             in[nin] = e;
             if (!traced(i, &in[nin], r)) nin++;
@@ -664,7 +708,7 @@ void rv_checked(uint32_t at) {
     const uint32_t n = calls[i]++;
     memcpy(given[i], &g_cpu.r[4], 16); /* (for those nobody calls) */
     static uint32_t all;
-    const int some = g_rv_trials && ++all % 3000 == 0;
+    const int some = g_rv_trials && rt_frame_count() >= g_rv_late && ++all % 3000 == 0;
     const int own = wanted(at) && (n < RV_CHECK || n % 64 == 0);
     quiet = bad[i] >= SHOWN;
     if (!own && !some) { g_rv_enter(g_rv_lo + h->orig); return; }
@@ -705,7 +749,7 @@ void rv_checked(uint32_t at) {
         if (some) /* one that nobody has called yet */
             for (unsigned k = 0, j = all / 3000; k < g_rv_nhle; k++) {
                 const unsigned q = (j + k) % g_rv_nhle;
-                if (g_rv_hle[q].args < 0 || valid[q] > 40u * (uint32_t)g_rv_trials || tried[q] > 200u * (uint32_t)g_rv_trials || tbad[q] >= 200 || ended[q][R_ENDLESS] > 20 + valid[q] / 4 || !wanted(g_rv_hle[q].addr)) continue;
+                if (g_rv_hle[q].args < 0 || valid[q] > 40u * (uint32_t)g_rv_trials || tried[q] > 200u * (uint32_t)g_rv_trials || tbad[q] >= MOST_BAD || ended[q][R_ENDLESS] > 20 + valid[q] / 4 || !wanted(g_rv_hle[q].addr)) continue;
                 rnd_s = 1 + g_rv_hle[q].addr * 31 + all;
                 trials((int)q, all, &r, "synthetic call", 4 * g_rv_trials);
                 break;

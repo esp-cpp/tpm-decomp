@@ -514,7 +514,7 @@ class Fn:
             e = reg.get(r)
             if e is None or e == ("r", r): return
             for q in list(reg):
-                if q != r and r in regs(reg[q]) and reg[q] != ("r", q):
+                if q in reg and q != r and r in regs(reg[q]) and reg[q] != ("r", q):
                     if q in busy: continue
                     if q not in now[0]: del reg[q]; continue
                     busy.add(q); put(q); busy.discard(q)

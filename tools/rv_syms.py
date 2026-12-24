@@ -43,7 +43,7 @@ def main():
             if sec and len(w) == 3 and re.match(r"[0-9a-f]{8}$", w[0]):
                 uses.setdefault(sec, set()).add(re.split(r"[+-]0x", w[2])[0])
         out = subprocess.run([nm, o], capture_output=True, text=True, check=True).stdout
-        defined |= {l.split()[2] for l in out.split("\n") if len(l.split()) == 3 and l.split()[1] in "TDBR"}
+        defined |= {l.split()[2] for l in out.split("\n") if len(l.split()) == 3 and l.split()[1] in "TDBRtdbr"}
     need = set()
     while want:
         n = want.pop()
@@ -52,7 +52,7 @@ def main():
         for u in uses.get(sec, ()):
             if u.startswith(".L") or u in done or u in ("*ABS*",):
                 continue
-            if "." in u or u in defined: # (a section; a part of a function GCC made; C that is not in native.us.txt)
+            if "." in u or u in defined: # (a section; a part of a function GCC made, or a static one it calls; C that is not in native.us.txt)
                 want.add(u)
             else:
                 need.add(u)

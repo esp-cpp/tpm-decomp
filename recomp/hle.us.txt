@@ -36,3 +36,6 @@
 # libetc's VSync: VSync(-1) polled in a loop is the game waiting for the
 # next vblank; the wrapper lets emulated time go there directly
 0x80060D38 VSync wrap
+# libgpu's DrawSync: after it the game writes over the lists it has sent; the
+# wrapper sees to it that they have been read
+0x80061934 DrawSync wrap

@@ -61,8 +61,8 @@ static void io_log(char k, uint32_t a, uint32_t v, int size) {
 }
 #ifdef RV_CHECK
 extern int g_rv_trials, g_rv_nonly;
-extern uint32_t g_rv_only[1200];
-extern void rv_check_report(void), rv_check_set(const char* s);
+extern uint32_t g_rv_only[1200], g_rv_late;
+extern void rv_check_report(void), rv_check_set(const char* s), rv_check_sets(const char* name), rv_check_ignore(uint32_t a);
 #else
 #define rv_trial_end(why) ((void)0)
 volatile int g_rv_trial, g_rv_guard; /* (crt0.S) */
@@ -384,7 +384,10 @@ int main(void) {
 #endif
 #ifdef RV_CHECK
         else if (!strcmp(a[i], "--set")) rv_check_set(a[++i]);
+        else if (!strcmp(a[i], "--sets")) rv_check_sets(a[++i]);
+        else if (!strcmp(a[i], "--ignore")) rv_check_ignore(strtoul(a[++i], NULL, 16));
         else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
+        else if (!strcmp(a[i], "--late")) g_rv_late = strtoul(a[++i], NULL, 10);
         else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
         else if (!strcmp(a[i], "--audio")) audio_file = fopen(a[++i], "wb");

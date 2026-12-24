@@ -110,7 +110,7 @@ uint32_t rv_alu(uint32_t w, uint32_t rs, uint32_t rt); /* an ALU instruction's r
 #define RV_LIB(X) \
     X(80060ABC, "") X(80060AFC, "v") X(80060BC8, "vvv") X(80060C9C, "vv") X(80060CD4, "vvv") /* PadStartCom, PadGetState, PadInfoAct, PadSetActAlign, PadSetAct */ \
     X(80060FE8, "v") X(800615D0, "vvv") X(8006166C, "v") /* VSyncCallback, SetRCnt, StartRCnt */ \
-    X(8006189C, "v") X(80061934, "v") X(80061AB8, "svvv") X(80061B48, "sv") /* SetDispMask, DrawSync, ClearImage, LoadImage */ \
+    X(8006189C, "v") X(80061AB8, "svvv") X(80061B48, "sv") /* SetDispMask, ClearImage, LoadImage */ \
     X(80061D0C, "v") X(80063C90, "sv") /* DrawPrim, StoreImage */ \
     X(80061C60, "vv") X(80061D68, "v") X(80061DD8, "v") X(80061E98, "v") /* ClearOTagR, DrawOTag, PutDrawEnv, PutDispEnv */ \
     X(80061BA8, "svv") X(80064060, "vvvv") X(80064410, "") /* MoveImage, DsRead, DsReadSync */ \

@@ -222,6 +222,7 @@ static void original(uint32_t a) {
 }
 void o_8006044C(void) { original(0x8006044Cu); }
 void o_80060D38(void) { original(0x80060D38u); }
+void o_80061934(void) { original(0x80061934u); }
 /* the movie player's decoder (rt_movie.c) */
 void f_80161C94(void) { rt_dispatch(0x80161C94u); }
 void f_80161CE0(void) { rt_dispatch(0x80161CE0u); }
