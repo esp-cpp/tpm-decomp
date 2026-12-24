@@ -2,6 +2,7 @@
 #include "file.h"
 #include "snd.h"
 #include "game.h"
+#include "actor.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/task", func_8003067C);
@@ -336,15 +337,6 @@ void func_80030E60(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/task", func_80030E80);
 #else
-/* The enemies and all who walk about (actor1.c to actor6.c) */
-typedef struct {
-    /* 0x000 */ u8 unk0[3];
-    /* 0x003 */ s8 state;
-    /* 0x004 */ u8 unk4[10];
-    /* 0x00E */ s16 stateBefore; /* (func_80030FA8) */
-    /* 0x010 */ u8 unk10[0x11C];
-} Actor; /* size = 0x12C */
-SIZE(Actor, 0x12C);
 #define ACTORS 40
 struct List;
 extern struct List* D_8007A144; /* those that are there */

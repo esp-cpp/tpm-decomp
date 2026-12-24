@@ -9,3 +9,18 @@
 #   flags, but func_80031658 reads it: less than 0 is none. In the game an address was there before, a negative number;
 #   the host's are positive, and enemies came back with halos.
 0x800311A8 sp+0xB8 -1
+#   The two words after it (the halo's color and time) are not set either then. Nobody reads them; 0, to have
+#   the same bytes in most saved games (12 more of an enemy's 128 are never set, nor read).
+0x800311AC sp+0xBC 0
+0x800311B0 sp+0xC0 0
+#   func_800517C8 (a saved game): of the first head, 24 bytes, the bytes 0x0D and 0x10 to 0x17 are not set. They go into
+#   the saved game, but nobody reads them. 0, as the C has it: the same game is saved as the same bytes.
+0x800517CC sp+0x1C 0
+0x800517D0 sp+0x20 0
+0x800517D4 sp+0x24 0
+#   func_80050EF8 (a crate falls): what func_80050DF0 is told when the crate is down is three registers of func_8005139C's:
+#   $s4 is the 2 of its calls (the crate stands on the third crate then), and the other two are addresses that
+#   func_80050DF0 does not look at.
+0x800512DC s4 2
+0x800512E0 s2 -1
+0x800512E4 s3 -1

@@ -905,7 +905,9 @@ if __name__ == "__main__":
     for q in todo:
         a = back[q] if q in back else int(q.replace("func_", ""), 16)
         if "--who" in opts:
-            who = sorted({name(FUNCS[max(0, sum(1 for x in FUNCS if x <= p) - 1)]) for p in SITES.get(a, ())})
+            # (hand-written code also calls with a branch: such a function may have to keep every register, and cannot be C then)
+            bal = [p for p in range(0x80052070, 0x80060000, 4) if word(p) >> 26 == 1 and word(p) >> 20 & 1 and p + 4 + s16(word(p) & 0xFFFF) * 4 == a]
+            who = sorted({name(FUNCS[max(0, sum(1 for x in FUNCS if x <= p) - 1)]) + (" (a branch)" if p in bal else "") for p in [*SITES.get(a, ()), *bal]})
             print("%s: %s" % (name(a), " ".join(who) or "nobody directly (a pointer, or never)"))
         elif "--asm" in opts:
             f = fn(a)

@@ -5,7 +5,7 @@
 #   check.sh func_80020B40 0x80022280 ...   these, in the cases that call them most (CASES=4 of them)
 #   check.sh @src/effects.c                 those of a file; add cases by name (A, L3) to choose them yourself
 #   SET="80077AE8.w=1 800A2EA4.w=2" ...     values (hexadecimal; w, h, b) that three of four trials get, for a branch that
-#                                           chance does not find
+#                                           chance does not find ("3.w=80180000": the fourth argument)
 # Prints what differs, and which blocks of the original (addresses without 0x800) were never compared.
 #   TRIALS (12): for each call that gets some; 0: none. N (100): calls compared, then every 64th. M (4): differences shown
 #   for each function. NOBUILD=1: with the last build. JOBS (10): QEMUs at a time, on the whole machine. T: seconds a case may take

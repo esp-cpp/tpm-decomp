@@ -35,7 +35,7 @@ for a, b in names if only else []:
     print("%s: %d calls compared of %d, %d trials (%d did not count: the original met %d bad addresses, %d endless loops, %d others); %d of %d blocks%s%s%s" % (
         b, n[a, "c"], n[a, "n"], n[a, "v"], n[a, "t"] - n[a, "v"], n[a, "1"], n[a, "2"], n[a, "3"] + n[a, "4"], len(bl) - len(left), len(bl),
         "; not: " + " ".join(left) if left else "", "; reads through null in trials at " + " ".join(sorted(nulls[a])) if nulls[a] else "",
-        "; the registers hand-written code keeps in the scratchpad (0x1FC to 0x21F) differ" if n[a, "r"] else ""))
+        "; what hand-written code keeps in the scratchpad (registers, 0x1FC to 0x21F; addresses on the stack) differs" if n[a, "r"] else ""))
 done = [a for a, _ in names if n[a, "c"] + n[a, "v"]]
 bad = [(a, b) for a, b in names if n[a, "d"] + n[a, "e"]]
 print("%d of %d compared, %d of them without a difference; %d of %d blocks" % (len(done), len(names), len(done) - len(bad), sum(sum(b.values()) for b in blocks.values()), sum(len(b) for b in blocks.values())))
