@@ -2,6 +2,7 @@
 #include "file.h"
 #include "snd.h"
 #include "game.h"
+#include "video.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/video", func_80011050);
@@ -45,24 +46,6 @@ void func_8001109C(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/video", func_800110F8);
 #else
-/* PSY-Q's: what is shown of VRAM, */
-typedef struct {
-    /* 0x00 */ Rect shown;
-    /* 0x08 */ Rect screen; /* where on it */
-    /* 0x10 */ u8 interlaced, rgb24, pad[2];
-} DispEnv; /* size = 0x14 */
-SIZE(DispEnv, 0x14);
-/* and where is drawn */
-typedef struct {
-    /* 0x00 */ Rect clip;
-    /* 0x08 */ s16 x, y; /* 0, 0 is there */
-    /* 0x0C */ Rect window;
-    /* 0x14 */ u16 tpage;
-    /* 0x16 */ u8 dither, drawShown;
-    /* 0x18 */ u8 clears, r, g, b; /* first, in that color */
-    /* 0x1C */ u32 packet[16];
-} DrawEnv; /* size = 0x5C */
-SIZE(DrawEnv, 0x5C);
 void func_80061934(s32 mode);                    /* DrawSync */
 void func_80061C60(u32* list, s32 n);            /* ClearOTagR */
 void func_80061D68(u32* list);                   /* DrawOTag */

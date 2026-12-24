@@ -3,6 +3,7 @@
 #include "snd.h"
 #include "game.h"
 #include "text.h"
+#include "menu.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/text", func_800153BC);
@@ -84,12 +85,12 @@ s32 func_80015524(s32 glyph, s32 x, s32 y, s32 width, s32 height, s32 color, s32
     u = g->u;
     v = g->v;
     right = partX != 0 ? u + partX : u + w;
-    bottom = (partY != 0 ? v + partY : v + h) - D_800B3BCC.big;
+    bottom = (partY != 0 ? v + partY : v + h) - menu.big;
     if (glyph == GLYPH_8_BITS) {
         u >>= 1;
         right = 127;
         deep = 1;
-        p->clut = D_800B3BCC.clut;
+        p->clut = menu.clut;
     } else {
         deep = 0;
         p->clut = g->clut;
@@ -104,13 +105,13 @@ s32 func_80015524(s32 glyph, s32 x, s32 y, s32 width, s32 height, s32 color, s32
     if (height != 0) {
         h = height;
     }
-    foot = y + (h << D_800B3BCC.big);
+    foot = y + (h << menu.big);
     p->x0 = p->x2 = x;
     p->x1 = p->x3 = x + w;
     p->y0 = p->y1 = y;
     p->y2 = p->y3 = foot;
-    p->tpage = deep << 7 | ((D_800B3BCC.blend - 1) & 3) << 5 | (g->foot >> 7 & 0x100) >> 4 | (g->foot >> 8 & 15);
-    if (D_800B3BCC.blend != 0) {
+    p->tpage = deep << 7 | ((menu.blend - 1) & 3) << 5 | (g->foot >> 7 & 0x100) >> 4 | (g->foot >> 8 & 15);
+    if (menu.blend != 0) {
         p->code |= 2;
     }
     LEFT(u);
@@ -139,8 +140,8 @@ s32 func_8001576C(s32 glyph, s32 x, s32 y, u8* color) {
     if ((u32)(D_80088A2C - D_80088A08) < sizeof(PolyFT4)) {
         return 0;
     }
-    if (D_800B3BCC.right < (u32)x && D_800B3BCC.clip) {
-        D_800B3BCC.clipped |= 1;
+    if (menu.right < (u32)x && menu.clip) {
+        menu.clipped |= 1;
         return g->width;
     }
     p->tag = 9 << 24;
@@ -150,8 +151,8 @@ s32 func_8001576C(s32 glyph, s32 x, s32 y, u8* color) {
     p->b0 = color[2];
     p->clut = g->clut;
     column = (g->foot & 0x7F00) >> 2;
-    bottom = y + ((g->foot & 0xFF) << D_800B3BCC.big);
-    top = bottom - (g->height << D_800B3BCC.big);
+    bottom = y + ((g->foot & 0xFF) << menu.big);
+    top = bottom - (g->height << menu.big);
     p->x0 = p->x2 = x;
     p->x1 = p->x3 = x + g->width;
     p->y0 = p->y1 = top;
@@ -162,13 +163,13 @@ s32 func_8001576C(s32 glyph, s32 x, s32 y, u8* color) {
     p->u1 = p->u3 = u + g->width;
     LEFT(u + g->width);
     p->v0 = p->v1 = v;
-    p->v2 = p->v3 = v + g->height - (D_800B3BCC.big != 0);
-    p->tpage = ((D_800B3BCC.blend - 1) & 3) << 5 | 0x10 | (column & 0x3FF) >> 6;
-    if (D_800B3BCC.blend != 0) {
+    p->v2 = p->v3 = v + g->height - (menu.big != 0);
+    p->tpage = ((menu.blend - 1) & 3) << 5 | 0x10 | (column & 0x3FF) >> 6;
+    if (menu.blend != 0) {
         p->code = 0x2E;
     }
-    if (D_800B3BCC.clip && D_800B3BCC.right < (u32)p->x1) {
-        s32 over = p->x1 - D_800B3BCC.right;
+    if (menu.clip && menu.right < (u32)p->x1) {
+        s32 over = p->x1 - menu.right;
         p->x1 -= over;
         p->x3 -= over;
         p->u1 -= over;
@@ -217,8 +218,8 @@ s32 func_8001597C(s32 font, s32 x, s32 y, u8* text, s32 color) {
             width = func_8001576C(font + D_8007858C[*text], at, y, rgb);
             break;
         }
-        if ((u32)D_800B3BCC.bottom < (u32)y) {
-            D_800B3BCC.bottom = y;
+        if ((u32)menu.bottom < (u32)y) {
+            menu.bottom = y;
         }
         text++;
         at += 1 + width;
@@ -238,6 +239,9 @@ s32 func_80015B10(s32 font, u8* text) {
         return 0;
     }
     width = 0;
+    if (*text > 1) {
+        LEFT(32);
+    }
     while (*text > 1) {
         switch (*text) {
         case 9:
@@ -254,7 +258,7 @@ s32 func_80015B10(s32 font, u8* text) {
         text++;
         n++;
     }
-    D_800B3BCC.count = n;
+    menu.count = n;
     return width;
 }
 #endif
@@ -262,18 +266,6 @@ s32 func_80015B10(s32 font, u8* text) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/text", func_80015BE8);
 #else
-/* the menus' lines of text */
-typedef struct {
-    /* 0x0 */ u16 text;
-    /* 0x2 */ u8 font, unk3;
-    /* 0x4 */ u16 color;
-    /* 0x6 */ u16 x; /* | TEXT_CENTERED */
-    /* 0x8 */ u16 y;
-} TextLine; /* size = 0xA */
-SIZE(TextLine, 0xA);
-#define TEXT_CENTERED 0x8000 /* around x */
-extern TextLine D_800783F8[];
-extern u8* D_80078018[]; /* the texts */
 s32 func_800170EC(s32 x, s32 font, u8* text); /* where it starts, to be centered */
 void func_80015BE8(s32 n) {
     TextLine* line = &D_800783F8[n];
@@ -346,13 +338,13 @@ INCLUDE_ASM("asm/us/nonmatchings/text", func_80015E18);
 /* text with an edge that is see-through: where the last line's end is */
 s32 func_80015E18(s32 font, s32 x, s32 y, u8* text, s32 color, s32 unused) {
     s32 end;
-    u8 blend = D_800B3BCC.blend;
+    u8 blend = menu.blend;
     func_8001597C(font, x, y, text, color);
-    D_800B3BCC.blend = 3;
+    menu.blend = 3;
     func_8001597C(font, x + 1, y + 1, text, color);
     func_8001597C(font, x, y - 1, text, 25);
     end = func_8001597C(font, x - 1, y, text, 25);
-    D_800B3BCC.blend = blend;
+    menu.blend = blend;
     return end;
 }
 #endif

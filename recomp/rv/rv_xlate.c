@@ -318,13 +318,36 @@ static void stubs(void) {
         ADDI(SPH, SPH, -48); /* (the callee's: the arguments' places, twelve) */
         for (int k = 0; k < 4; k++) SW_(14 + k, 16 + 4 * k, SPH);
         for (int k = 0; k < 4; k++) { LW_(X5, 32 + 4 * k, HSP); SW_(X5, 32 + 4 * k, SPH); }
+#ifdef RV_CHECK /* (what is called is the original there: t2 as C says it is, and what is in it then; include/text.h) */
+        extern int32_t leftOver;
+        li(X5, CODE_FN(&leftOver));
+        LW_(HM0[10], 0, X5);
+#endif
         MV(17, 13);
         MV(16, 12);
         MV(13, 11);
         MV(12, 10);
         li(X5, CODE_FN(g_rv_lo));
         ADD(T1, T1, X5);
+#ifdef RV_SCRAMBLE /* bench: nonsense in $s0 to $s7 and $fp: does anything the C calls use what is in them? (pairs.sh) */
+        ADDI(HSP, HSP, -48);
+        for (int k = 0; k < 8; k++) { SW_(HM0[16 + k], 4 * k, HSP); li(HM0[16 + k], 0x5A5A0000u + k * 0x111u); }
+        LW_(X5, R_OFF(30), BZ);
+        SW_(X5, 32, HSP);
+        li(X5, 0x5A5A0999u);
+        SW_(X5, R_OFF(30), BZ);
+#endif
         JALR(XRA, T1, 0);
+#ifdef RV_SCRAMBLE
+        for (int k = 0; k < 8; k++) LW_(HM0[16 + k], 4 * k, HSP);
+        LW_(X5, 32, HSP);
+        SW_(X5, R_OFF(30), BZ);
+        ADDI(HSP, HSP, 48);
+#endif
+#ifdef RV_CHECK
+        li(X5, CODE_FN(&leftOver));
+        SW_(HM0[10], 0, X5);
+#endif
         SW_(BUD, BUD_OFF, BZ);
         ADDI(SPH, SPH, 48);
         SW_(SPH, R_OFF(29), BZ);
@@ -1499,6 +1522,12 @@ static void pass(void) {
                 falls = 0;
                 continue;
             }
+            for (unsigned q = 0; q < sizeof rv_unset / sizeof *rv_unset; q++)
+                if (rv_unset[q][0] == pc) {
+                    if (rv_unset[q][1] < 32) { setk((int)rv_unset[q][1], rv_unset[q][2], 1); continue; }
+                    li(T1, rv_unset[q][2]);
+                    SW_(T1, (int)rv_unset[q][1] - 32, SPH);
+                }
             uint32_t r, wr;
             const int k = rv_info(s->w[i], &r, &wr);
             if (k == K_OP || k == K_TRAP) {

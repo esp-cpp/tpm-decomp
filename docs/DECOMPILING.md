@@ -69,6 +69,11 @@ Pointers are the host's addresses, and work in C as they are. What needs care
 - A function's address that is stored or compared: `FN(8002E42C)`. Calls
   through pointers are ordinary C.
 - A read through a pointer that is null in the game: `OR_RAM(p)`.
+- What hand-written code finds in a register that nobody has set for it (`$s4` in func_80057738: what the main loop,
+  far up, keeps there): once the function that has it is C, it is anything. `config/unset_regs.us.txt` puts it there.
+  `func_80015524` does the same with `$t2`, which many functions change: `LEFT` (`include/text.h`). An address left in it
+  is `LEFT_ADDRESS`, a negative number: the translated original has a positive one there, so a picture drawn right
+  after differs by a column in each call, and the C is right.
 - A test of an address's top bit (an address or a number?): ask for bit 30
   there (`RT`'s are at 0x4A000000), and say so.
 
@@ -114,7 +119,8 @@ some path (`result 4A2B0000, the C's 00000000`); an uninitialised part of a
 structure copied from the original's stack; what a register happened to have
 when it is read without having been set (but look who sets it: if it is the same
 each time, the game counts on it: `include/text.h`); two arguments of a `synthetic
-call` that overlap. Everything else is one until explained.
+call` that overlap; a null or a garbage string in the host's string functions, or one longer than its buffer on the
+stack; a voice's volume read from the SPU, which the first run has silenced. Everything else is one until explained.
 `CFL=-DRV_SELF check.sh ...` compares the original with itself: what differs then
 is the bench's (the hardware's state is not put back between the two runs). `the C meets an address of nothing (X at Y of the program)`:
 `riscv32-esp-elf-addr2line -fe build/rv-bench/check.elf Y` is the line of C.
@@ -134,6 +140,13 @@ numbers, and their arguments are compared (`N writes to the hardware, the C's
 ..., other ones`: another call or argument); the SPU's and the disc's
 registers take everything and answer something (`bench_main.c`), any other access
 to the hardware ends it. Add what is missing there.
+
+A function that goes on for frames (a menu's loop, the main loop, a movie) is `hw`, too, and no trial of it ends. Read it
+twice, and compare whole games: one with it in C, one without its line in `native.us.txt` (`run.sh`, the cases' `F` lines;
+not each of them is the same, as C takes other time).
+
+`pairs.sh` plays all cases with two builds and compares pictures and sound. With `-DRV_SCRAMBLE` in one of them there is
+nonsense in `$s0` to `$s7` whenever C calls something: a difference is a function that uses one without having set it.
 
 What the game never turns on, or a trial's garbage never reaches, can be set:
 `SET="8007788C.w=1 80086354.w=80086414" check.sh func_80010C80` puts these

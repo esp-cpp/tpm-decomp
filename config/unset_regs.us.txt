@@ -1,0 +1,11 @@
+# Where the game uses a register, or a place on its stack, that nobody has set: it finds what a function before left
+# there, always something of the same kind in the game. With the host's pointers, or that function in C, it is something
+# else. So before the instruction at this address it is that number (recomp/rv).
+#   func_80057738 (hand-written; which edges are near a point?) calls func_8005FE28 with 2: how far around it
+#   func_80060168 looks is in $s4. func_800237BC has a 4 in it, as long as a level lasts. (While the menu of a lost game
+#   is over the level, func_8001D79C has 0x80080000 there: 0. Here it is 4 then, too: some more edges to choose from.)
+0x80057774 s4 4
+#   func_800311A0 (the enemies are saved): the number of an enemy's halo is not set for those with 0x10000000 in their
+#   flags, but func_80031658 reads it: less than 0 is none. In the game an address was there before, a negative number;
+#   the host's are positive, and enemies came back with halos.
+0x800311A8 sp+0xB8 -1
