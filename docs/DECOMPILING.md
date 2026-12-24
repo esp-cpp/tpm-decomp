@@ -74,8 +74,13 @@ Pointers are the host's addresses, and work in C as they are. What needs care
   `func_80015524` does the same with `$t2`, which many functions change: `LEFT` (`include/text.h`). An address left in it
   is `LEFT_ADDRESS`, a negative number: the translated original has a positive one there, so a picture drawn right
   after differs by a column in each call, and the C is right.
-- A function that hand-written code calls with a branch or a jump may have to keep every register (func_80052070, which
-  stays as it is): C does not, and no check sees it. `show.py --who` lists such callers.
+- GTE commands: `include/gte.h` has its registers and commands (`func_800253D4` is the smallest example). The words of a
+  matrix, a vector or two screen coordinates go there as they are, whole; `GTE_FLAG_CMD` only if FLAG is read after.
+  Plain arithmetic is easier to read, and took a half to a ninth of the instructions in game_57738.c: but it
+  leaves something else in the GTE's registers, and `tools/gte_live.py` lists who could read that. The GTE cuts numbers
+  to 16 bits when they go in, and to -0x8000..0x7FFF in IR1 to IR3, not in MAC1 to MAC3.
+- A function that hand-written code calls with a branch or a jump may have to keep every register (func_80052070 for
+  func_800521C0, until that was C, too): C does not, and no check sees it. `show.py --who` lists such callers.
 - A test of an address's top bit (an address or a number?): ask for bit 30
   there (`RT`'s are at 0x4A000000), and say so.
 
@@ -163,8 +168,25 @@ whole situation (a script, a saved game, somebody in a rare state) there can be 
 each group is tried as it is, then with changes, and a difference says which one it was. `8003ACA4:near` as its name:
 only that function gets it, so one file does for all of them, and one game. A structure from a real game to
 start from: the bench's `--ram` (bench_main.c) writes the RAM to a file. `IGNORE="800B7810"`: words that are not
-compared, once it is proved that they are garbage in the original.
+compared, once it is proved that they are garbage in the original; `1F8001A8-1F8001C0`: a stretch of the scratchpad;
+`gte`: what is left in the GTE's registers.
 each group is tried as it is, then with changes, and a difference says which one it was. A structure from a real game to
 start from: the bench's `--ram` (bench_main.c) writes the RAM to a file. For functions that nobody calls, `LATE=2200` with
 it: their trials begin at that frame, not in the menus, where there is no level that such a structure could be in.
-`IGNORE="800B7810"`: words that are not compared, once it is proved that they are garbage in the original.
+`IGNORE="800B7810 1F800270 gte20"`: words that are not compared, once it is proved that they are garbage in the original, or
+that nobody reads them before they are set again: of RAM, the scratchpad, the GTE (as the differences number them).
+
+`CFL="-DRV_SPEED -URV_COUNT" TRIALS=0 check.sh ...` says how many instructions a call takes, the original and the C (what
+leads into both is in it: func_8005DA3C, a single load, tells how much that is).
+
+A range of words is `1F800000-1F8003FC`; `gte:80052618` is all that function leaves in the GTE. Prove it with the whole game:
+a build whose C fills those places with junk when it returns, against one that does not (`pairs.sh`).
+
+`KEEP=64 TRIALS=0 CFL="-DRV_SPEED -URV_COUNT" check.sh func_80052618 A L1` keeps every 64th call, with the memory before it
+and what the original makes of it (`build/rv-bench/check/A/keep.bin`). `replay.sh FILE...` runs these calls with the C as it is now:
+a second for each file, without the game. Only for C that calls none of the game's functions that are still translated.
+`DUMP=1` writes the memory of the first call that differs, for both scripts.
+
+The translated original is not the original: where hand-written code keeps something in an address's top byte, or tests
+it, it can be wrong itself (`config/ptr_sites.us.txt`). If the C and it differ and the C looks right, ask a third one: an
+interpreter of the MIPS code at the PlayStation's addresses.

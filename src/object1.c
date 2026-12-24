@@ -2,6 +2,7 @@
 #include "file.h"
 #include "snd.h"
 #include "game.h"
+#include "gte.h"
 #include "shot.h"
 #include "draw.h"
 #include "task.h"
@@ -215,7 +216,18 @@ Shot* func_80024D1C(s32 kind, SVec* at, s32 up, s32 around, s32 side) {
 }
 #endif
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/object1", func_800253D4);
+#else
+/* twice the area of a triangle on the screen; less than 0: it is seen from its front (NormalClip) */
+s32 func_800253D4(u32 xy0, u32 xy1, u32 xy2) {
+    GTE_SET(GTE_SXY0, xy0);
+    GTE_SET(GTE_SXY1, xy1);
+    GTE_SET(GTE_SXY2, xy2);
+    GTE_NCLIP();
+    return GTE_GET(GTE_MAC0);
+}
+#endif
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/object1", func_800253F8);
@@ -231,8 +243,6 @@ typedef struct {
 SIZE(SmallModel, 0x14);
 /* points of something at m, to the screen (three at a time); how far away the last three are */
 s32 func_800844BC(void* to, SVec* points, s32 n, Matrix* m);
-/* less than 0: the triangle is seen from its front (NormalClip: a GTE command) */
-s32 func_800253D4(u32 xy0, u32 xy1, u32 xy2);
 /* the next packet, linked to what comes after it; */
 #define PACKET(P, WORDS) ((P) = (u32*)D_80088A08, D_80088A08 += 4 + (WORDS) * 4, (P)[0] = TAG(WORDS, D_80088A08))
 /* what it draws is added to what is there; */

@@ -47,7 +47,7 @@ void rt_gte_reset(void) {
 #define GTE_FAST static inline __attribute__((always_inline))
 #define GTE_SLOW static __attribute__((noinline))
 
-static const uint8_t unr_table[257] = {
+const uint8_t rt_gte_unr[257] = {
     0xFF, 0xFD, 0xFB, 0xF9, 0xF7, 0xF5, 0xF3, 0xF1, 0xEF, 0xEE, 0xEC, 0xEA,
     0xE8, 0xE6, 0xE4, 0xE3, 0xE1, 0xDF, 0xDD, 0xDC, 0xDA, 0xD8, 0xD6, 0xD5,
     0xD3, 0xD1, 0xD0, 0xCE, 0xCD, 0xCB, 0xC9, 0xC8, 0xC6, 0xC5, 0xC3, 0xC1,
@@ -94,11 +94,23 @@ GTE_FAST uint32_t gte_divide(uint32_t h, uint32_t sz3, uint32_t* flag) {
     uint32_t z = clz16(sz3);
     uint32_t n = h << z;
     uint32_t d = sz3 << z;
-    uint32_t u = unr_table[(d - 0x7FC0) >> 7] + 0x101;
+    uint32_t u = rt_gte_unr[(d - 0x7FC0) >> 7] + 0x101;
     d = (0x2000080u - d * u) >> 8;
     d = (0x0000080u + d * u) >> 8;
     uint64_t r = ((uint64_t)n * d + 0x8000ull) >> 16;
     return r > 0x1FFFFu ? 0x1FFFFu : (uint32_t)r;
+}
+
+uint32_t rt_gte_screen(int32_t x, int32_t y, int32_t z) {
+    uint32_t flag = 0;
+    const int32_t div = (int32_t)gte_divide(G->h, z < 0 ? 0 : z > 0xFFFF ? 0xFFFF : (uint32_t)z, &flag);
+    x = x < -0x8000 ? -0x8000 : x > 0x7FFF ? 0x7FFF : x;
+    y = y < -0x8000 ? -0x8000 : y > 0x7FFF ? 0x7FFF : y;
+    x = (int32_t)(((s64)div * x + G->ofx) >> 16);
+    y = (int32_t)(((s64)div * y + G->ofy) >> 16);
+    x = x < -0x400 ? -0x400 : x > 0x3FF ? 0x3FF : x;
+    y = y < -0x400 ? -0x400 : y > 0x3FF ? 0x3FF : y;
+    return gte_pack((int16_t)x, (int16_t)y);
 }
 
 GTE_FAST s64 mac44(s64 v, int i, uint32_t* flag) {

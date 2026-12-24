@@ -18,10 +18,10 @@
 /* An address in 24 bits (the top byte of the word has something else), and a word of the GPU's lists: a length, the
  * address of what is next. In the port the game's addresses are the host's, all in the same 16 MB. */
 #ifdef TPM_PORT
-extern u8 g_rv_page[];
+extern u8 page_[] __asm__("g_rv_page") __attribute__((aligned(4096))); /* (gte.h has it with its type) */
 static inline void* ADDR24_(u32 at) { return at != 0 ? (void*)(at | ((u32)g_ram & 0xFF000000)) : NULL; }
 #define ADDR24(WORD) ADDR24_((u32)(WORD) & 0xFFFFFF)
-#define SCRATCH(OFFSET) ((void*)(g_rv_page + 4096 + (OFFSET)))
+#define SCRATCH(OFFSET) ((void*)(page_ + 4096 + (OFFSET)))
 #else
 #define ADDR24(WORD) ((void*)((u32)(WORD) & 0xFFFFFF))
 #define SCRATCH(OFFSET) ((void*)(0x1F800000 + (OFFSET)))
@@ -227,6 +227,8 @@ typedef struct {
 #define FACE_WATER 0x40    /* or swims over it, */
 #define FACE_WATER_END 0x2000 /* and falls when he gets here */
 #define FACE_CRATE 0x80
+#define FACE_HOLD 0x200     /* one can hold on to its edges (func_80057738) */
+#define FACE_TWO_SIDES 0x800 /* one cannot walk through it from behind, either */
 #define FACE_BELT 0x1000   /* the ground moves */
 #define FACE_BUTTON 0x40000
 #define FACE_MOVES 0x80000
@@ -234,11 +236,23 @@ typedef struct {
 
 /* ---- animation ---- */
 typedef struct {
-    /* 0x0 */ u8 unk0[2];
+    /* 0x0 */ u8 bones, unk1;
     /* 0x2 */ u8 speed;
-    /* 0x3 */ u8 unk3[7];
+    /* 0x3 */ u8 groups;  /* (bits) in the bones of these it goes before others (AnimTrack.unk3, not unk2) */
+    /* 0x4 */ u32 moves;  /* a bit for each bone it has keys for */
+    /* 0x8 */ u8 unk8[2];
     /* 0xA */ s16 length; /* keys */
+    /* 0xC */ u16 keys[1]; /* for each of those bones: where its AnimKeys are, in words from the AnimSeq's begin on (func_80059084) */
 } AnimSeq;
+/* what a bone does: the first two are what it has at time 0, a place and angles (or all the time, if ANIM_PLACES or
+ * ANIM_ANGLES is not set); then come the others, places or angles, or one of both for each time (if both are set) */
+typedef struct {
+    /* 0x0 */ u8 time; /* of the first: how many times there are (ANIM_HOLDS), of the second: ANIM_ */
+    /* 0x1 */ s8 x, y, z; /* a place (4), or angles (16) */
+} AnimKey;
+#define ANIM_HOLDS 0x80  /* it stays as it is at the last one, and does not go back to the first */
+#define ANIM_PLACES 0x40
+#define ANIM_ANGLES 0x80
 /* An animation's sounds: what is to start or stop at a key it has just passed. */
 typedef struct {
     /* 0x00 */ s32 key;
@@ -262,11 +276,11 @@ SIZE(AnimSounds, 0x24);
 /* four of a skeleton's animations play at a time, mixed */
 typedef struct {
     /* 0x00 */ u16 flags; /* TRACK_ */
-    /* 0x02 */ u8 unk2, unk3;
+    /* 0x02 */ u8 unk2, unk3; /* who goes before whom (AnimSeq.groups): the higher one */
     /* 0x04 */ s16 blend; /* 0..0x1000 */
     /* 0x06 */ u8 speed;
     /* 0x07 */ u8 marks;  /* MARK_ */
-    /* 0x08 */ s32 state[7];
+    /* 0x08 */ s32 state[7]; /* (bytes) for each bone: how many keys it has passed */
     /* 0x24 */ s32 time;  /* in keys, 20.12 */
     /* 0x28 */ s32 last;  /* a frame ago */
     /* 0x2C */ AnimSeq* anim;
@@ -307,13 +321,15 @@ typedef struct {
 } ModelPart; /* size = 0x18 */
 SIZE(ModelPart, 0x18);
 typedef struct {
-    /* 0x00 */ s16 unk0;
+    /* 0x00 */ u8 unk0, groups; /* (AnimSeq.groups) */
     /* 0x02 */ u8 kind;
-    /* 0x03 */ s8 unk3[2];
+    /* 0x03 */ s8 children, unk4;
     /* 0x05 */ s8 child, next; /* the first bone that hangs on this one, and the next one on the same; -1: none */
     /* 0x07 */ s8 part; /* -1: nothing is drawn */
-    /* 0x08 */ s32 unk8[4];
+    /* 0x08 */ SVec place;  /* on the one it hangs on, */
+    /* 0x10 */ SVec angles; /* and how it is turned, when it does not move */
 } ModelBone; /* size = 0x18 */
+SIZE(ModelBone, 0x18);
 typedef struct {
     /* 0x00 */ s32 unk0;
     /* 0x04 */ ModelPart* parts;

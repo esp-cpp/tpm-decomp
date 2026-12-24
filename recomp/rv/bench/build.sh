@@ -33,7 +33,7 @@ for s in "${srcs[@]}"; do
 done
 for s in "${native[@]}"; do # the decompiled functions (recomp/native.us.txt), and the game's names for them
   o=$O/$(basename "${s%.*}").o; objs+=("$o"); rm -f "$o"
-  $CC $ARCH -O2 -g -w -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -Dmain=tpm_main -I"$D/include" -c "$s" -o "$o" &
+  $CC $ARCH -O2 -g -w -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -DRT_RV -Dmain=tpm_main -I"$D/include" -I"$D/recomp/runtime" -I"$D/recomp/rv" -c "$s" -o "$o" &
 done
 rm -f "$O/bench_main.o"; $CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o" || { wait; exit 1; }
 wait

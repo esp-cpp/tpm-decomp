@@ -5,6 +5,7 @@
 #include "actor.h"
 #include "draw.h"
 #include "task.h"
+#include "gte.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/level", func_8004E5C4);
@@ -1817,6 +1818,26 @@ s32 func_80051F80(s32 kind, s32 bySkill, s32* damage, s32* flag0, s32* flag1, s3
 }
 #endif
 
-/* A square root (rounded down). Hand-written, as all from here on: func_800521C0 calls it (with a branch) and counts on
- * its leaving everything but $a0, $v0 and $t0 to $t2 as it was, so it cannot be C. */
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/level", func_80052070);
+#else
+/* a square root (rounded down). Hand-written, as all from here on: only func_800521C0 calls it */
+u32 func_80052070(u32 n) {
+    u32 root = 0;
+    u32 bit = 0x40000000;
+    GTE_SET(GTE_LZCS, n);
+    if ((s32)n >= 0) {
+        bit >>= GTE_GET(GTE_LZCR) & 0x1C;
+    }
+    do {
+        u32 t = root + bit;
+        if (n >= t) {
+            n -= t;
+            root = t + bit;
+        }
+        root >>= 1;
+        bit >>= 2;
+    } while (bit != 0);
+    return root;
+}
+#endif
