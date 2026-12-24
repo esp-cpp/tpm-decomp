@@ -6,6 +6,11 @@
 #   check.sh @src/effects.c                 those of a file; add cases by name (A, L3) to choose them yourself
 #   SET="80077AE8.w=1 800A2EA4.w=2" ...     values (hexadecimal; w, h, b) that three of four trials get, for a branch that
 #                                           chance does not find ("3.w=80180000": the fourth argument)
+#   SETS=FILE ...  a line for each group of such values, a name before them: a trial gets one of the groups (TRIALS=
+#                                           four times their number); "8003ACA4:near" as its name: only that function's; IGNORE="800B7810": words that are not compared
+#                                           four times their number); IGNORE="800B7810": words that are not compared
+#   LATE=2000 ...  functions that nobody calls get their trials from this frame on (they begin when the game does: a
+#                                           group of values that needs a level finds none)
 # Prints what differs, and which blocks of the original (addresses without 0x800) were never compared.
 #   TRIALS (12): for each call that gets some; 0: none. N (100): calls compared, then every 64th. M (4): differences shown
 #   for each function. NOBUILD=1: with the last build. JOBS (10): QEMUs at a time, on the whole machine. T: seconds a case may take
@@ -21,7 +26,9 @@ plan=$(python3 -I "$H/plan.py" "$D" "${CASES:-4}" "$@") || exit 1 # a line of ca
 cs=$(sed -n 1p <<< "$plan"); fs=$(sed -n 2p <<< "$plan")
 python3 -I "$H/cases.py" "$EXE" "$DISC" "$R" $cs || exit 1
 for x in $cs; do
-  { [ "${TRIALS:-12}" = 0 ] || printf -- '--trials\n%s\n' "${TRIALS:-12}"; for f in $fs; do printf -- '--only\n%s\n' "$f"; done; for f in $SET; do printf -- '--set\n%s\n' "$f"; done; } >> "$R/$x/args.txt"
+  { [ "${TRIALS:-12}" = 0 ] || printf -- '--trials\n%s\n' "${TRIALS:-12}"; for f in $fs; do printf -- '--only\n%s\n' "$f"; done; for f in $SET; do printf -- '--set\n%s\n' "$f"; done
+    [ -z "$LATE" ] || printf -- '--late\n%s\n' "$LATE"
+    [ -z "$SETS" ] || printf -- '--sets\n%s\n' "$(cd "$(dirname "$SETS")" && pwd)/$(basename "$SETS")"; for f in $IGNORE; do printf -- '--ignore\n%s\n' "$f"; done; } >> "$R/$x/args.txt"
   ( slots=${TMPDIR:-/tmp}/tpm-bench-slots; mkdir -p "$slots" # (a place among the machine's QEMUs)
     while :; do for k in $(seq ${JOBS:-10}); do
       if mkdir "$slots/$k" 2>/dev/null; then sh -c 'echo $PPID' > "$slots/$k/pid"; s=$slots/$k; break 2; fi

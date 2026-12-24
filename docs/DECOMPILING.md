@@ -157,4 +157,14 @@ change of `config/unset_regs.us.txt`. A folder of the bench's that has a `card.m
 
 What the game never turns on, or a trial's garbage never reaches, can be set:
 `SET="8007788C.w=1 80086354.w=80086414" check.sh func_80010C80` puts these
-values there in the trials (an address of RAM is made the host's).
+values there in the trials (an address of RAM is made the host's). For what needs a
+whole situation (a script, a saved game, somebody in a rare state) there can be many of them, up to 1000 groups:
+`SETS=FILE TRIALS=200 check.sh ...`, a line of the file is a name and then such values, `0.w=801DA000 801DA000.w=5 ...`;
+each group is tried as it is, then with changes, and a difference says which one it was. `8003ACA4:near` as its name:
+only that function gets it, so one file does for all of them, and one game. A structure from a real game to
+start from: the bench's `--ram` (bench_main.c) writes the RAM to a file. `IGNORE="800B7810"`: words that are not
+compared, once it is proved that they are garbage in the original.
+each group is tried as it is, then with changes, and a difference says which one it was. A structure from a real game to
+start from: the bench's `--ram` (bench_main.c) writes the RAM to a file. For functions that nobody calls, `LATE=2200` with
+it: their trials begin at that frame, not in the menus, where there is no level that such a structure could be in.
+`IGNORE="800B7810"`: words that are not compared, once it is proved that they are garbage in the original.

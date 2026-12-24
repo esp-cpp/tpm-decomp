@@ -103,17 +103,43 @@ typedef struct {
 typedef struct {
     /* 0x00 */ s32 flags;
     /* 0x04 */ u8 unk4, unk5;
-    /* 0x06 */ s16 unk6, unk8, unkA, unkC, unkE, unk10, unk12;
+    /* 0x06 */ s16 unk6;
+    /* 0x08 */ s16 speed; /* so far in a second */
+    /* 0x0A */ s16 unkA, unkC, unkE, unk10;
+    /* 0x12 */ s16 around; /* (an angle) */
     /* 0x14 */ s16 radius;
     /* 0x16 */ s16 unk16;
-    /* 0x18 */ u8 unk18, unk19;
+    /* 0x18 */ u8 what;  /* its body's (8: 2) */
+    /* 0x19 */ u8 skill; /* so hard the game must be */
     /* 0x1A */ s16 unk1A;
-    /* 0x1C */ s32 unk1C[9];
-    /* 0x40 */ u8 unk40, unk41;
-    /* 0x42 */ s16 made;
+    /* what its script means with its numbers (0: nothing), in the level's lists: */
+    /* 0x1C */ u8 emitters[4];
+    /* 0x20 */ u8 triggers[4]; /* (from 1 on) */
+    /* 0x24 */ u8 others[16];  /* spawns; from SPAWN_POINTS on: points of its way */
+    /* 0x34 */ u8 shots[4];    /* kinds of shots (shot.h) */
+    /* 0x38 */ u8 unk38[4];
+    /* 0x3C */ u8 unk3C[4];
+    /* 0x40 */ u8 script, kind; /* (their numbers in the level) */
+    /* 0x42 */ s16 made; /* 1: its actor is there, 2: it was and is dead */
     /* 0x44 */ s16 x, y, z, unk4A;
     /* 0x4C */ void* actor;
+    /* 0x50 */ u16 next[8]; /* when it is dead these spawns get SPAWN_ON */
+    /* 0x60 */ s16 nextCount;
+    /* 0x62 */ s16 wayCount;
+    /* 0x64 */ SVec way[1]; /* the points it goes to, one after the other (wayCount) */
 } Spawn;
+AT(Spawn, speed, 0x8);
+AT(Spawn, radius, 0x14);
+AT(Spawn, emitters, 0x1C);
+AT(Spawn, others, 0x24);
+AT(Spawn, made, 0x42);
+AT(Spawn, actor, 0x4C);
+AT(Spawn, shots, 0x34);
+AT(Spawn, nextCount, 0x60);
+AT(Spawn, wayCount, 0x62);
+AT(Spawn, way, 0x64);
+#define SPAWN_ON 1 /* (flags) its actor comes when the player is near */
+#define SPAWN_POINTS 12
 /* one of a level's sixteen cameras (object2.c) */
 typedef struct {
     /* 0x0 */ s32 flags; /* CAMERA_ */
@@ -136,7 +162,7 @@ typedef struct {
     /* 0x01C */ void** unk1C;
     /* 0x020 */ s32 unk20;
     /* 0x024 */ void** unk24;
-    /* 0x028 */ s32 unk28;
+    /* 0x028 */ s32 who;       /* is played (Player.who); he begins at cameraAt, turned as unk34 */
     /* 0x02C */ SVec cameraAt; /* the first camera: what it looks at, */
     /* 0x034 */ SVec unk34;
     /* 0x03C */ SVec cameraFrom; /* from where, */
@@ -176,7 +202,7 @@ extern s32 D_800B7780; /* a frame's time, 4096: a second */
 typedef struct {
     /* 0x00 */ u32 face;     /* where its FACE_ flags are (24 bits); 0: none */
     /* 0x04 */ s32 thing;    /* whose face it is, if it can move; 0: nobody's */
-    /* 0x08 */ s32 unk8[2];
+    /* 0x08 */ SVec normal;  /* (4096 long) */
     /* 0x10 */ SVec corner;  /* the face's first */
     /* 0x18 */ s32 distance; /* (negative: the face is below the point) */
     /* 0x1C */ s32 size;     /* that without its sign */
@@ -186,7 +212,23 @@ typedef struct {
 AT(FaceHit, crate, 0x28);
 #define FAR_AWAY 0x7FFFFFFF /* a distance, if there is no face */
 #define FACE_FLAGS(FACE) (*(u32*)ADDR24(FACE))
+/* what is behind its address (more follows) */
+typedef struct {
+    /* 0x0 */ u32 flags;
+    /* 0x4 */ s32 unk4;
+    /* 0x8 */ s32 blocks;           /* FACE_BUTTON: what it does (func_8002D470) */
+    /* 0xC */ u8 speed, direction;  /* FACE_BELT */
+} Face;
+#define FACE_FALL 2        /* he falls there; */
+#define FACE_NO_STAND 3    /* whoever comes down on it falls on; */
+#define FACE_NO_WAY 4      /* nobody jumps there */
+#define FACE_SLIDES 0x10   /* one slides down, */
+#define FACE_JUMP 0x20     /* a wall he jumps back from */
+#define FACE_WATER 0x40    /* or swims over it, */
+#define FACE_WATER_END 0x2000 /* and falls when he gets here */
 #define FACE_CRATE 0x80
+#define FACE_BELT 0x1000   /* the ground moves */
+#define FACE_BUTTON 0x40000
 #define FACE_MOVES 0x80000
 #define FACE_GROUND(FLAGS) (((FLAGS) >> 26) & 15) /* what it is made of */
 
@@ -298,11 +340,13 @@ typedef struct Skeleton {
 #define SKEL_FALLS 0x40000000     /* and the pieces still fall */
 /* what a body is made from, in the level's file (load.c's ActorKind) */
 typedef struct {
-    /* 0x00 */ s32 unk0[9];
+    /* 0x00 */ char name[36]; /* its file's (it is not known how much of this the name has) */
     /* 0x24 */ s16 scale, unk26;
     /* 0x28 */ s16 radius, height;
     /* 0x2C */ s16 x, y, z; /* where the model is drawn, from the body's place */
-    /* 0x32 */ s16 unk32[4];
+    /* 0x32 */ s16 unk32;
+    /* 0x34 */ u8 bones[4]; /* (Actor.bones) */
+    /* 0x38 */ s16 unk38;
     /* 0x3A */ s16 animCount;
     /* 0x3C */ AnimSounds* anims;
     /* 0x40 */ Model model;
@@ -329,7 +373,7 @@ typedef struct Body {
     /* 0x30 */ s32 weapon;       /* what it does to others (Touch); 0x29 on: a line of D_8007AC4C */
     /* 0x34 */ s32 what;         /* and what it is: BODY_ */
     /* 0x38 */ struct Process* process; /* what is told when something touches it */
-    /* 0x3C */ s32 unk3C;
+    /* 0x3C */ s32 unk3C;        /* what blow it strikes in this frame, 1 and more (which animation is good against it); 0: none */
     /* 0x40 */ s32 weight;
     /* 0x44 */ SVec lastAngles;
     /* 0x4C */ SVec angles;
@@ -342,7 +386,7 @@ typedef struct Body {
     /* 0x70 */ s16 offsetX, offsetY, offsetZ; /* (its kind's) */
     /* 0x76 */ u16 boltsFrom;
     /* 0x78 */ s8 part;          /* the bone that hits (a sword); 0: none */
-    /* 0x79 */ s8 partWhat;      /* and what that is */
+    /* 0x79 */ s8 partWhat;      /* and what that is (TOUCH_) */
     /* 0x7A */ s8 bumped;        /* it could walk into others the last time, */
     /* 0x7C */ struct Body* bumpedInto; /* and has */
     /* 0x80 */ s32 unk80;
@@ -364,11 +408,15 @@ SIZE(Body, 0x88);
 #define BODY_GOES_ON 0x80      /* its animations do, when the game stands still */
 #define BODY_PLAYER 1          /* (what) those from here */
 #define BODY_WALKS_END 10      /* to here walk; then comes what can be picked up; */
+#define BODY_CRATE 16
 #define BODY_BUMP 31           /* (Touch only) somebody walks into somebody */
 #define BODY_SHOT 32           /* those from here to BODY_SHOTS_END do not touch each other, */
 #define BODY_FORCE 34          /* but the Force moves shots */
 #define BODY_EXPLOSION 35      /* (Touch only) */
 #define BODY_SHOTS_END 40
+#define TOUCH_DEFENCE 28       /* (partWhat) a lightsaber that is held against others, */
+#define TOUCH_BLOW 33          /* a blow, */
+#define TOUCH_BLOW_2 37        /* and another kind of blow (it sounds different when a lightsaber stops it: func_8003FF14) */
 /* a list of things of one size, of which there are only so many (hud.c): they stay where they are; what is free has -1
  * as its link */
 typedef struct ListNode {

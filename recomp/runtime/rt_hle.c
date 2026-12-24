@@ -63,6 +63,18 @@ void hle_VSync(void) {
     o_80060D38();
 }
 
+/* ---- libgpu: DrawSync(0) ----
+ * All that was sent is drawn, for the game: it may use the memory of its
+ * lists for something else (a saved game is packed where the last picture's
+ * packets are, 2 ms after they were sent). The original asks the GPU, which
+ * is always done here: a list that is still to be walked (gpu_list_defer)
+ * has to be, first. What was read is drawn in its turn. */
+void o_80061934(void); /* the recompiled DrawSync */
+void hle_DrawSync(void) {
+    gpu_list_sync();
+    o_80061934();
+}
+
 /* ---- BIOS patches: they rewrite kernel code we do not have ---- */
 void hle__patch_gte(void) {}
 void hle__patch_card(void) {}

@@ -10,7 +10,7 @@
 #   the host's are positive, and enemies came back with halos.
 0x800311A8 sp+0xB8 -1
 #   The two words after it (the halo's color and time) are not set either then. Nobody reads them; 0, to have
-#   the same bytes in most saved games (12 more of an enemy's 128 are never set, nor read).
+#   the same bytes in most saved games (14 more of an enemy's 128 are never set, nor read).
 0x800311AC sp+0xBC 0
 0x800311B0 sp+0xC0 0
 #   func_800517C8 (a saved game): of the first head, 24 bytes, the bytes 0x0D and 0x10 to 0x17 are not set. They go into
