@@ -329,7 +329,21 @@ static void stubs(void) {
         MV(12, 10);
         li(X5, CODE_FN(g_rv_lo));
         ADD(T1, T1, X5);
+#ifdef RV_SCRAMBLE /* bench: nonsense in $s0 to $s7 and $fp: does anything the C calls use what is in them? (pairs.sh) */
+        ADDI(HSP, HSP, -48);
+        for (int k = 0; k < 8; k++) { SW_(HM0[16 + k], 4 * k, HSP); li(HM0[16 + k], 0x5A5A0000u + k * 0x111u); }
+        LW_(X5, R_OFF(30), BZ);
+        SW_(X5, 32, HSP);
+        li(X5, 0x5A5A0999u);
+        SW_(X5, R_OFF(30), BZ);
+#endif
         JALR(XRA, T1, 0);
+#ifdef RV_SCRAMBLE
+        for (int k = 0; k < 8; k++) LW_(HM0[16 + k], 4 * k, HSP);
+        LW_(X5, 32, HSP);
+        SW_(X5, R_OFF(30), BZ);
+        ADDI(HSP, HSP, 48);
+#endif
 #ifdef RV_CHECK
         li(X5, CODE_FN(&leftOver));
         SW_(HM0[10], 0, X5);
