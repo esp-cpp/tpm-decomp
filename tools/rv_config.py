@@ -124,6 +124,10 @@ def main():
     table("rv_mark_at", [int(w[0], 16) for w in sites if w[1:] == ["mark"]], "addresses loaded or stored with the top bit on")
     table("rv_marked_at", [int(w[0], 16) for w in sites if w[1:] == ["marked"]], "accesses through such a one")
     table("rv_link_at", [int(w[0], 16) for w in sites if w[1:] == ["link"]], "addresses stored in 24 bits")
+    regs = "zero at v0 v1 a0 a1 a2 a3 t0 t1 t2 t3 t4 t5 t6 t7 s0 s1 s2 s3 s4 s5 s6 s7 t8 t9 k0 k1 gp sp fp ra".split()
+    unset = [l.split("#")[0].split() for l in open(os.path.join(R.ROOT, "config", "unset_regs.us.txt"))]
+    print("/* registers the game uses without having set them (config/unset_regs.us.txt): before this instruction, that one is this */")
+    print("static const uint32_t rv_unset[][3] = {%s};" % ", ".join("{0x%08X, %d, %d}" % (int(w[0], 16), regs.index(w[1]), int(w[2], 0)) for w in unset if w))
     table("rv_numbers", NUMBERS, "words of the data that look like pointers and are numbers")
     ram = range(0x80010000, 0x80200000, 4)
     table("rv_overlay_ptrs", [b + k for b, d in prog.segments[1:] for k in range(0, len(d) - 3, 4)

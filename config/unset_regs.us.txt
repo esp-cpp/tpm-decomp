@@ -1,0 +1,6 @@
+# Where the game uses a register that nobody has set for it: what is in it there is what a function further up keeps in
+# it, always the same number in the game. Once that function is C, it is anything. So before the instruction at this
+# address the register is that number (recomp/rv).
+#   func_80057738 (hand-written; is there something between two points?) calls func_8005FE28 with 2: how far around the
+#   line func_80060168 looks at is in $s4. func_800237BC has a 4 in it, as long as a level lasts.
+0x80057774 s4 4

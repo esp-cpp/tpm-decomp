@@ -1508,6 +1508,8 @@ static void pass(void) {
                 falls = 0;
                 continue;
             }
+            for (unsigned q = 0; q < sizeof rv_unset / sizeof *rv_unset; q++)
+                if (rv_unset[q][0] == pc) setk((int)rv_unset[q][1], rv_unset[q][2], 1);
             uint32_t r, wr;
             const int k = rv_info(s->w[i], &r, &wr);
             if (k == K_OP || k == K_TRAP) {

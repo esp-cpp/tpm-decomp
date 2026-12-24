@@ -797,6 +797,8 @@ static const uint32_t rv_link_at[] = {
 };
 #define RV_LINK_AT_N 20
 
+/* registers the game uses without having set them (config/unset_regs.us.txt): before this instruction, that one is this */
+static const uint32_t rv_unset[][3] = {{0x80057774, 20, 4}};
 /* words of the data that look like pointers and are numbers */
 static const uint32_t rv_numbers[] = {
     0x8007DA4C,
