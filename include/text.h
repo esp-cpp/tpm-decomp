@@ -2,6 +2,7 @@
 #define TEXT_H
 
 #include "common.h"
+#include "game.h"
 
 /* What the menus and texts are drawn with (text.c) */
 extern u8 D_80077B90[][4]; /* the colors of texts and lines */

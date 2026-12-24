@@ -238,6 +238,9 @@ s32 func_80015B10(s32 font, u8* text) {
         return 0;
     }
     width = 0;
+    if (*text > 1) {
+        LEFT(32);
+    }
     while (*text > 1) {
         switch (*text) {
         case 9:
