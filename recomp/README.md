@@ -45,11 +45,12 @@ what the desktop runs.
 - **Time**: every loop back-edge counts down a budget; at zero the runtime
   advances its clock, runs the hardware (vblank, CD, SPU) and takes
   interrupts there.
-- **SPU on another core**: the runtime picks every mixing chunk (64 frames or
+- **SPU in a task**: the runtime picks every mixing chunk (64 frames or
   more) on the game's thread, at the same emulated times, and hands it to the
-  platform's worker (`plat_spu_async`); it waits for the chunk only before
+  platform's worker (`plat_spu_async`; on the board a task on the game's own
+  core, over the game's); it waits for the chunk only before
   touching the SPU again (a register access, a transfer, a pause). The output
-  is the same whichever core mixes; a chunk's SPU interrupts are delivered at
+  is the same wherever it is mixed; a chunk's SPU interrupts are delivered at
   that next wait. Movies mix in place (their XA ring is not shared).
 - **GPU lists on another core**: a linked-list DMA that starts in one of
   the ordering tables the game clears (DMA6) goes to the platform's walker
@@ -61,6 +62,28 @@ what the desktop runs.
   VRAM read. Lists outside the tables (a packet rewritten at once) are walked
   in place. The drawing is the same (host: every dumped frame, with and
   without `RT_MOVIES=0`).
+- **GPU lists front to back** (`rt_gpu_set_front_to_back(1)`, off unless a
+  platform asks for it): the console draws a list back to front, and in play a
+  third of its pixels are covered again (two thirds in some levels). A walked
+  list is known as a whole, so the worker goes through it from the last primitive to the first and draws
+  opaque ones only where nothing nearer has been (a bit a pixel); blended ones
+  come after them, in the list's order, on what was not covered at their turn.
+  The picture is the same to the last bit, for less than half of the
+  instructions (48 recordings of play from all levels: 9.6 million a frame
+  become 4.2). The order stays the list's where it has to: a primitive that
+  reads the area it draws to, areas larger than 320 x 256, the mask bit, and
+  what comes outside the lists. It also does where fewer than 16 primitives are
+  drawn at a time, and in rows whose blended primitives need more memory than is
+  set aside for them. It is psyz's `soft_front.inc.c`; `rt_gpu.c`
+  collects the primitives. With `RT_FRONT_CHECK` defined every batch of 16 and
+  more is drawn both ways and compared (`rv/bench`, `--front`: all its cases).
+  With a helper (`rt_gpu_set_helper(1)`, a task that runs `rt_gpu_helper` on
+  the other core, below the game's thread) a list is drawn in bands of 16 rows
+  that the worker and the helper take from both ends, so the drawing gets what
+  the game leaves idle. Bands need nothing of each other; about 8 % more work
+  is done, as what lies over a border is set up on both sides. The bench tries
+  it on a second hart (`--hart`), and as if on a second core that has only a
+  part of its time for it, which also tells what a list takes then (`--helper`).
 - **Overlays**: with `--disc`, `FMV.CPE` (the movie player, loaded at
   `0x80160000`) is pulled out of `FILE.000` through the game's own file table
   and recompiled too.
@@ -178,8 +201,8 @@ build/recomp/tpm-host disks/us/SLUS_008.84 "<your disc>.bin" \
 
 It runs in emulated time (as fast as the host can, deterministic), writes
 the display as PNGs and the SPU's output as a WAV, and presses buttons on
-cue (`RT_SPU_THREAD=1` mixes on a thread, as the board does on its second
-core; the output is the same; with `--async-gpu`, `RT_LIST_THREAD=1` walks
+cue (`RT_SPU_THREAD=1` mixes on a thread, as the board does in a task on
+the game's core; the output is the same; with `--async-gpu`, `RT_LIST_THREAD=1` walks
 the GPU's lists on a thread, as the board does, and prints its time at the
 end). The default build keeps a shadow call stack (`DEBUG=1`): fatal errors
 print the guest call chain, `RT_TRACE=1` logs CD / DMA / interrupt traffic,
@@ -202,7 +225,8 @@ Not yet: root-counter interrupts. (XA audio outside the
 movies: TPM streams none.)
 
 Runner options: `--realtime` (pace to the wall clock), `--async-gpu` (the
-GPU's command stream on a second thread, as on the board), `--gpu-trace N`,
+GPU's command stream on a second thread, as on the board), `--front` (its
+lists front to back), `--gpu-trace N`,
 `--memcard FILE` (a memory card: a raw 128 KB image as PC emulators use,
 made if missing; without it the ports are empty). The menus read the pad
 slowly: `RT_PRESS_HOLD=20` holds each press for 20 vblanks instead of 10.

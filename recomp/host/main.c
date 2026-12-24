@@ -307,7 +307,7 @@ static uint16_t parse_buttons(const char* s) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <SLUS_008.84> <disc.bin> [--frames N] [--dump DIR] [--every N] [--vram] [--press F:BTN] [--memcard FILE] [--realtime] [--async-gpu] [--gpu-workers 2] [--frameskip N]\n", argv[0]);
+        fprintf(stderr, "usage: %s <SLUS_008.84> <disc.bin> [--frames N] [--dump DIR] [--every N] [--vram] [--press F:BTN] [--memcard FILE] [--realtime] [--async-gpu] [--gpu-workers 2] [--frameskip N] [--front]\n", argv[0]);
         return 2;
     }
     if (getenv("RT_PRESS_HOLD")) press_hold = (uint32_t)atoi(getenv("RT_PRESS_HOLD"));
@@ -319,6 +319,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--memcard") && i + 1 < argc) memcard = argv[++i];
         else if (!strcmp(argv[i], "--realtime")) rt_set_realtime(1);
         else if (!strcmp(argv[i], "--async-gpu")) async_gpu = 1;
+        else if (!strcmp(argv[i], "--front")) rt_gpu_set_front_to_back(1);
         else if (!strcmp(argv[i], "--frameskip") && i + 1 < argc) rt_gpu_set_frameskip(atoi(argv[++i]));
         else if (!strcmp(argv[i], "--gpu-workers") && i + 1 < argc) async_gpu = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gpu-record") && i + 3 < argc) {

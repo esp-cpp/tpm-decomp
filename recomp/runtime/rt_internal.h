@@ -41,6 +41,7 @@ enum { IRQ_VBLANK = 0, IRQ_GPU = 1, IRQ_CDROM = 2, IRQ_DMA = 3, IRQ_TMR0 = 4,
 /* rt_gpu.c */
 void gpu_reset(void);
 int gpu_alloc(void);
+void gpu_alloc_front(void);
 void gpu_free(void);
 void gpu_present(void);
 void gpu_gp0(uint32_t w);
@@ -50,6 +51,7 @@ void gpu_gp0_words(const uint32_t* w, uint32_t n);
  * in it; every walk done (a drain, a pause); a DMA about to write RAM waits
  * for every walk if it writes a page walked packets were in */
 int gpu_list_defer(uint32_t addr);
+void gpu_list_sent(void); /* (0: ... and it is walked) */
 void gpu_list_cleared(uint32_t lo, uint32_t hi);
 void gpu_list_sync(void);
 void gpu_list_sync_ram(uint32_t addr, uint32_t bytes); /* before a DMA writes there */

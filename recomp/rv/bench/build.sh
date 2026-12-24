@@ -18,9 +18,10 @@ if [ "$kind" = c ]; then
 else
   CF="$CF -DRT_RV -I$R/rv"; native=("$D"/src/*.c "$R"/rv/*.S); srcs+=("$R"/rv/*.c "$B/check.c")
 fi
+srcs+=("$B/helper.c")
 # (an object is good if nothing it can depend on is newer, and the flags are the same)
 [ "$(cat "$O/flags" 2>/dev/null)" = "$CC $CF" ] || rm -f "$O"/*.o; echo "$CC $CF" > "$O/flags"
-newest=$(ls -t "$R"/runtime/*.h "$R"/rv/*.h "$B/build.sh" | head -1)
+newest=$(ls -t "$R"/runtime/*.h "$R"/rv/*.h "$P"/src/platform/*.inc.c "$B/build.sh" | head -1)
 good() { [ -f "$2" ] && [ "$2" -nt "$1" ] && [ "$2" -nt "$newest" ]; }
 objs=()
 for s in "${srcs[@]}"; do
