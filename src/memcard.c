@@ -2,59 +2,15 @@
 #include "file.h"
 #include "snd.h"
 #include "game.h"
+#include "menu.h"
+#include "card.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/memcard", func_8001ED1C);
 #else
 /* The memory card: one task at a time that goes on in the background, func_8001F324 looks after it each frame. */
-#define SAVES 15 /* (a card has so many blocks, a saved game needs one) */
-typedef struct {
-    /* 0x00 */ char name[20];
-    /* 0x14 */ s32 attr;
-    /* 0x18 */ s32 size;
-    /* 0x1C */ void* next;
-    /* 0x20 */ s32 head;
-    /* 0x24 */ char system[4];
-} CardFile; /* size = 0x28, (libmcrd's DIRENTRY) */
-SIZE(CardFile, 0x28);
-typedef struct {
-    /* 0x000 */ u8 unk0;
-    /* 0x001 */ u8 step;
-    /* 0x002 */ u8 task;     /* what the card does */
-    /* 0x003 */ u8 load;     /* 1: file `file` is wanted */
-    /* 0x004 */ u8 file;
-    /* 0x005 */ u8 save;     /* 1: `name` is to be written */
-    /* 0x006 */ char name[34];
-    /* 0x028 */ s32 state;   /* CARD_ */
-    /* 0x02C */ s32 fileCount;
-    /* 0x030 */ u8 free;     /* blocks */
-    /* 0x034 */ s32 result;
-    /* 0x038 */ CardFile files[SAVES];
-    /* the game's among them, sorted; 0: a new one */
-    /* 0x290 */ u16 count;
-    /* 0x292 */ u8 level[16]; /* (255: a new one) */
-    /* 0x2A2 */ u8 index[16]; /* in files */
-    /* 0x2B2 */ u8 hours[16], minutes[16];
-    /* 0x2D4 */ s32 error;
-    /* 0x2D8 */ s32 unk2D8;
-} Card;
-AT(Card, files, 0x38);
-AT(Card, count, 0x290);
-AT(Card, error, 0x2D4);
-SIZE(Card, 0x2DC);
 enum { STEP_START, STEP_READY, STEP_LIST, STEP_SAVED };
 enum { TASK_NONE, TASK_ACCEPT, TASK_EXIST, TASK_LOAD, TASK_SAVE };
-#define CARD_OK 1
-#define CARD_NOT_FORMATTED 4
-#define CARD_NEW 0x10 /* another one than before */
-#define CARD_BAD 0x20
-#define CARD_NONE 0x40
-#define CARD_LOADS 0x80
-#define CARD_LOADED 0x100
-#define CARD_SAVES 0x200
-#define CARD_SAVED 0x400
-#define CARD_WRONG_FILE 0x800
-extern Card D_800B3F74;
 extern s32 D_800B3F6C, D_800B3F70; /* what the card did, and how that went (nobody asks) */
 extern u8 D_800B3BD9;
 void MemCardInit(s32 val);
@@ -117,9 +73,6 @@ typedef struct {
 } SaveHeader; /* size = 0x200 */
 SIZE(SaveHeader, 0x200);
 /* then the game's */
-typedef struct {
-    s32 unk0[6];
-} Options;
 typedef struct {
     s32 unk0[2];
     u8 unk8;
@@ -199,7 +152,6 @@ s32 func_8001F050(s32 chan) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/memcard", func_8001F0A0);
 #else
-extern Options D_80077B34;
 extern Unk8007A0A0 D_8007A0A0;
 extern s32 D_8009AE90;
 void func_80051708(void* to, s32 size); /* what is in the level, packed */

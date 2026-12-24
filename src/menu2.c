@@ -3,186 +3,13 @@
 #include "snd.h"
 #include "game.h"
 #include "text.h"
+#include "menu.h"
+#include "card.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_80018B58);
 #else
-/* PSY-Q's (as in video.c): what is shown of VRAM, */
-typedef struct {
-    /* 0x00 */ Rect shown;
-    /* 0x08 */ Rect screen; /* where on it */
-    /* 0x10 */ u8 interlaced, rgb24, pad[2];
-} DispEnv; /* size = 0x14 */
-SIZE(DispEnv, 0x14);
-/* and where is drawn */
-typedef struct {
-    /* 0x00 */ Rect clip;
-    /* 0x08 */ s16 x, y;
-    /* 0x0C */ Rect window;
-    /* 0x14 */ u16 tpage;
-    /* 0x16 */ u8 dither, drawShown;
-    /* 0x18 */ u8 clears, r, g, b;
-    /* 0x1C */ u32 packet[16];
-} DrawEnv; /* size = 0x5C */
-SIZE(DrawEnv, 0x5C);
-typedef struct {
-    DrawEnv draw[2];
-    DispEnv disp[2];
-} ScreenEnvs;
-/* What the menus know (text.h's TextState is a part of it). There are two: the title's, whose pages are `menu`, and the
- * one in a level, whose pages are `page`. */
-typedef struct {
-    /* 0x000 */ u8 leave;   /* the menu is over: LEAVE_ */
-    /* 0x001 */ u8 unk1;
-    /* 0x002 */ u8 controls; /* the type the page shows, | CONTROLS_SHOWN */
-    /* 0x003 */ u8 item;    /* of the menu in a level */
-    /* 0x004 */ u8 line;    /* of a page: the option, the first saved game in the list */
-    /* 0x005 */ u8 unk5;
-    /* 0x006 */ u8 firstItem; /* on the page of items */
-    /* 0x007 */ u8 unk7;
-    /* 0x008 */ u8 back[4]; /* func_800151BC */
-    /* 0x00C */ u8 unkC[2];
-    /* 0x00E */ u8 level;   /* (to test, or a saved game's) */
-    /* 0x00F */ u8 unkF;
-    /* 0x010 */ u8 soundChange; /* of the volume: CHANGE_ */
-    /* 0x011 */ u8 unk11[2];
-    /* 0x013 */ u8 speechChange, musicChange;
-    /* 0x015 */ u8 option;  /* of the title's options */
-    /* 0x016 */ u8 wait;    /* frames */
-    /* 0x017 */ u8 movie;   /* (to test) */
-    /* 0x018 */ u8 cardDone; /* with the page of saved games: 1: back, 2: one is loaded */
-    /* 0x019 */ u8 cardAsks; /* ASKS_ */
-    /* 0x01A */ u8 cursor;  /* of the saved games: from `line` on */
-    /* 0x01B */ s8 slide;   /* how far the mark still is from its line */
-    /* 0x01C */ u8 unk1C;
-    /* 0x01D */ u8 no;      /* 1: the answer is no */
-    /* 0x01E */ u8 blend;
-    /* 0x01F */ u8 dark;    /* frames until the picture is on again */
-    /* 0x020 */ u8 big;     /* twice the lines */
-    /* 0x021 */ u8 unk21[3];
-    /* 0x024 */ u16 menu;   /* the title's: MENU_ */
-    /* 0x026 */ u16 unk26;
-    /* 0x028 */ u16 testLine;
-    /* 0x02A */ u16 column, row; /* on the pages of weapons and items */
-    /* 0x02E */ u16 clut;
-    /* 0x030 */ u16 held;   /* frames that select and start are */
-    /* 0x032 */ u16 weapon;
-    /* 0x034 */ u8 unk34[0xE];
-    /* 0x042 */ s16 minutes, hours;
-    /* 0x046 */ s16 testSound;
-    /* 0x048 */ s16 count;  /* the characters of the last line measured */
-    /* 0x04A */ s16 unk4A;
-    /* 0x04C */ s16 bottom; /* how far down there is text */
-    /* 0x04E */ u16 speechSample;
-    /* 0x050 */ s32 page;   /* of the menu in a level: LINE_WEAPONS ... LINE_QUIT, or none */
-    /* 0x054 */ u32 right;  /* no text further than this, if */
-    /* 0x058 */ s32 clip;
-    /* 0x05C */ s32 clipped;
-    /* 0x060 */ s32 credits; /* how far they are, << 16 */
-    /* 0x064 */ s32 flags;  /* 1: the title's */
-    /* 0x068 */ s32 unk68;
-    /* 0x06C */ ScreenEnvs saved; /* while the credits have their own */
-} Menu; /* size = 0x14C */
-AT(Menu, level, 0xE);
-AT(Menu, slide, 0x1B);
-AT(Menu, menu, 0x24);
-AT(Menu, held, 0x30);
-AT(Menu, minutes, 0x42);
-AT(Menu, page, 0x50);
-AT(Menu, saved, 0x6C);
-SIZE(Menu, 0x14C);
-#define MENU ((Menu*)&D_800B3BCC)
-#define PAGE_NONE (-1)
-enum { LEAVE_GO_ON = 1, LEAVE_QUIT, LEAVE_LOADED };
-enum { ASKS_OVERWRITE = 1, ASKS_FORMAT = 3, SAYS_FORMAT_ERROR = 6, SAYS_SAVE_ERROR }; /* the page that saves, */
-#define SAYS_LOAD_FAILED 3 /* and the one that loads */
-/* The memory card (memcard.c) */
-#define SAVES 15
-typedef struct {
-    /* 0x00 */ u8 name[20];
-    /* 0x14 */ s32 unk14[5];
-} CardFile; /* size = 0x28 */
-typedef struct {
-    /* 0x000 */ u8 unk0[0x28];
-    /* 0x028 */ s32 state;   /* CARD_ */
-    /* 0x02C */ s32 fileCount;
-    /* 0x030 */ u8 free;     /* blocks */
-    /* 0x034 */ s32 result;
-    /* 0x038 */ CardFile files[SAVES];
-    /* the game's among them, sorted; 0: a new one */
-    /* 0x290 */ u16 count;
-    /* 0x292 */ u8 level[16];
-    /* 0x2A2 */ u8 index[16]; /* in files */
-    /* 0x2B2 */ u8 hours[16], minutes[16];
-} Card;
-AT(Card, files, 0x38);
-AT(Card, count, 0x290);
-AT(Card, minutes, 0x2C2);
-#define CARD_OK 1
-#define CARD_NONE 0x40
-extern Card D_800B3F74;
-/* The menus' texts, */
-extern u8* D_80078018[];
-enum {
-    TEXT_RATING = 14,
-    TEXT_RATINGS = 30,
-    TEXT_ON = 106,
-    TEXT_OFF,
-    TEXT_REALLY_QUIT = 114,
-    TEXT_FORMAT_ERROR = 130,
-    TEXT_OVERWRITE,
-    TEXT_EXIT = 144,
-    TEXT_SAVE_ERROR,
-    TEXT_CREDITS = 153,
-    TEXT_SELECT = 169,
-    TEXT_CANCEL = 171,
-    TEXT_LEVELS = 174, /* their names */
-    TEXT_FORMAT = 185
-};
-/* in two sizes, */
-#define FONT_BIG 60
-#define FONT_SMALL 243
-/* and in their places */
-typedef struct {
-    /* 0x0 */ u16 text;
-    /* 0x2 */ u8 font, unk3;
-    /* 0x4 */ u16 color;
-    /* 0x6 */ u16 x; /* | 0x8000: centered around it */
-    /* 0x8 */ u16 y;
-} TextLine; /* size = 0xA */
-SIZE(TextLine, 0xA);
-extern TextLine D_800783F8[];
-enum {
-    LINE_WEAPONS = 10, /* the menu in a level, */
-    LINE_ITEMS,
-    LINE_SAVE,
-    LINE_LOAD,
-    LINE_OPTIONS,
-    LINE_CONTINUE,
-    LINE_QUIT,
-    LINE_SOUND = 18, /* the options, */
-    LINE_MUSIC,
-    LINE_SPEECH,
-    LINE_STEREO,
-    LINE_SUBTITLES,
-    LINE_VIBRATION,
-    LINE_CONTROLS,
-    LINE_CREDITS,
-    LINE_TEST, /* a page for tests */
-    LINE_TEST_LEVEL,
-    LINE_TEST_SOUND,
-    LINE_TEST_MOVIE,
-    LINE_TEST_IMMORTAL,
-    LINE_CONTROLS_TITLE = 34,
-    LINE_CREDITS_TITLE
-};
-s32 func_80015524(s32 glyph, s32 x, s32 y, s32 width, s32 height, s32 color, s32 partX, s32 partY);
-void func_80015738(s32 glyph, s32 x, s32 y, s32 color, s32 width, s32 height);
 void func_800153BC(s32 x, s32 y, s32 width, s32 height, s32 color, s32 blend);
-s32 func_8001597C(s32 font, s32 x, s32 y, u8* text, s32 color);
-s32 func_80015B10(s32 font, u8* text);
-void func_80015BE8(s32 n);
-s32 func_80015E18(s32 font, s32 x, s32 y, u8* text, s32 color, s32 unused);
 s32 func_800170EC(s32 x, s32 font, u8* text);
 void func_8001D108(s32 x, s32 y, s32 width, s32 height, s32 piece, s32 color); /* a frame */
 #define FRAME_HALF 0x4000
@@ -201,12 +28,12 @@ void func_80018B58(s32 unused) {
     s32 error = 0;
     s32 full = 0;
     s32 first, cursor;
-    if (MENU->wait != 0) {
-        MENU->wait--;
+    if (menu.wait != 0) {
+        menu.wait--;
     }
-    first = MENU->line;
-    cursor = MENU->cursor;
-    if (MENU->page != LINE_SAVE) {
+    first = menu.first;
+    cursor = menu.cursor;
+    if (menu.panel != LINE_SAVE) {
         first = 0;
         cursor = -1;
     }
@@ -216,34 +43,34 @@ void func_80018B58(s32 unused) {
             first = 1;
         }
     }
-    switch (MENU->cardAsks) {
-    case ASKS_OVERWRITE:
+    switch (menu.box) {
+    case BOX_ASKS:
         text = TEXT_OVERWRITE;
         break;
-    case ASKS_FORMAT:
+    case BOX_FORMAT:
         text = TEXT_FORMAT;
         break;
-    case SAYS_FORMAT_ERROR:
+    case BOX_FORMAT_ERROR:
         func_8001D6D4(D_80078018[TEXT_FORMAT_ERROR]);
         error = 1;
         break;
-    case SAYS_SAVE_ERROR:
+    case BOX_SAVE_ERROR:
         func_8001D6D4(D_80078018[TEXT_SAVE_ERROR]);
         error = 1;
         break;
     }
     if (text != 0) {
-        func_80016F4C(46, 100, FONT_SMALL, MENU->no, D_80078018[text], text == TEXT_FORMAT ? D_8007E380 : NULL);
+        func_80016F4C(46, 100, FONT_SMALL, menu.no, D_80078018[text], text == TEXT_FORMAT ? D_8007E380 : NULL);
     }
     if (!error) {
         func_80018284(card->level, card->hours, card->minutes, first, cursor, card->count, 94, 0);
     }
     if (card->state == CARD_OK) {
-        s32 more = MENU->line >= 2; /* 1: before them, 2: after them */
-        if (card->count >= 10 && MENU->line + full + 8 < card->count) {
+        s32 more = menu.first >= 2; /* 1: before them, 2: after them */
+        if (card->count >= 10 && menu.first + full + 8 < card->count) {
             more |= 2;
         }
-        if (MENU->page == LINE_SAVE) {
+        if (menu.panel == LINE_SAVE) {
             func_800184A8(94, 0, more & 1, more & 2);
         }
     }
@@ -258,11 +85,11 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_80018DA8);
 #else
 /* a text of a page, as far as there is place, see-through */
 void func_80018DA8(s32 text, s32 x, s32 y, s32 color) {
-    MENU->clip = 1;
-    MENU->blend = 2;
+    menu.clip = 1;
+    menu.blend = 2;
     func_8001597C(FONT_SMALL, x, y, D_80078018[text], color);
-    MENU->blend = 0;
-    MENU->clip = 0;
+    menu.blend = 0;
+    menu.clip = 0;
 }
 #endif
 
@@ -337,9 +164,9 @@ void func_80018EB4(void) {
     s32 x = 119;
     s32 y = 24;
     u32 i;
-    for (i = MENU->firstItem; i < ITEMS; i++) {
+    for (i = menu.firstItem; i < ITEMS; i++) {
         if (func_80018E04(i)) {
-            if (MENU->row * 4 + MENU->column == n) {
+            if (menu.row * 4 + menu.column == n) {
                 chosen = i;
             }
             func_80015738(D_80077D7C[i].picture, x, y, 20, 0, 0);
@@ -354,20 +181,20 @@ void func_80018EB4(void) {
             n++;
         }
     }
-    if (MENU->page == LINE_ITEMS) {
-        mark(MENU->column * 46 + 119, MENU->row * 29 + 24, 24, 24);
-        MENU->clipped = 0;
-        MENU->bottom = 0;
+    if (menu.panel == LINE_ITEMS) {
+        mark(menu.column * 46 + 119, menu.row * 29 + 24, 24, 24);
+        menu.clipped = 0;
+        menu.bottom = 0;
         if (chosen != -1) {
             func_80018DA8(D_80077D7C[chosen].text, 106, 162, 28);
-            if (MENU->right < 311) { /* it is still being written: where */
-                MENU->blend = 2;
-                func_800153BC(MENU->right - 16, 152, 16, MENU->bottom - 152, 28, 1);
-                MENU->blend = 0;
+            if (menu.right < 311) { /* it is still being written: where */
+                menu.blend = 2;
+                func_800153BC(menu.right - 16, 152, 16, menu.bottom - 152, 28, 1);
+                menu.blend = 0;
             }
         }
-        if (!MENU->clipped) {
-            MENU->right = 320;
+        if (!menu.clipped) {
+            menu.right = 320;
         }
     }
     func_8001D108(96, 16, 205, 127, FRAME_HALF, 14);
@@ -398,7 +225,7 @@ void func_800191DC(void) {
     s32 x = 119;
     s32 y = 24;
     s32 i;
-    MENU->weapon = WEAPON_NONE;
+    menu.weapon = WEAPON_NONE;
     for (i = 1; i < WEAPONS; i++) {
         if (i == 8 || i == 12 ? 0 : func_80018E2C(i)) {
             u16 dx, dy;
@@ -420,26 +247,26 @@ void func_800191DC(void) {
                     break;
                 }
             }
-            if (MENU->row * 3 + MENU->column == n) {
+            if (menu.row * 3 + menu.column == n) {
                 name = D_80077CF8[i].name;
                 text = D_80077CF8[i].text;
-                MENU->weapon = i;
+                menu.weapon = i;
             }
             n++;
         }
     }
-    if (MENU->page == LINE_WEAPONS) {
-        mark(MENU->column * 60 + 119, MENU->row * 29 + 24, 50, 20);
-        if (MENU->row * 3 + MENU->column < count) {
-            MENU->clipped = 0;
-            MENU->bottom = 0;
+    if (menu.panel == LINE_WEAPONS) {
+        mark(menu.column * 60 + 119, menu.row * 29 + 24, 50, 20);
+        if (menu.row * 3 + menu.column < count) {
+            menu.clipped = 0;
+            menu.bottom = 0;
             func_80018DA8(name, 109, 162, 28);
             func_80018DA8(text, 109, 172, 28);
-            if (MENU->right < 314) {
-                func_800153BC(MENU->right - 16, 152, 16, MENU->bottom - 152, 28, 1);
+            if (menu.right < 314) {
+                func_800153BC(menu.right - 16, 152, 16, menu.bottom - 152, 28, 1);
             }
-            if (!MENU->clipped) {
-                MENU->right = 320;
+            if (!menu.clipped) {
+                menu.right = 320;
             }
         }
     }
@@ -460,26 +287,26 @@ void func_8001A550(s32 text, s32 x, s32 y);
 void func_8001B2F4(s32 x, s32 y);
 /* the menu in a level: its lines, and the page of the chosen one */
 void func_800195F4(void) {
-    s32 chosen = D_80078578[MENU->item];
+    s32 chosen = D_80078578[menu.choice];
     s32 select = TEXT_SELECT;
     s32 x = 272;
     s32 y = 224;
     s32 i;
-    if (chosen == LINE_LOAD && MENU->cardAsks == SAYS_LOAD_FAILED) {
+    if (chosen == LINE_LOAD && menu.box == BOX_FORMAT) {
         select = TEXT_EXIT;
     }
-    if (chosen == LINE_SAVE && (MENU->cardAsks == SAYS_FORMAT_ERROR || MENU->cardAsks == SAYS_SAVE_ERROR)) {
+    if (chosen == LINE_SAVE && (menu.box == BOX_FORMAT_ERROR || menu.box == BOX_SAVE_ERROR)) {
         select = TEXT_EXIT;
     }
     if (chosen == LINE_SAVE || chosen == LINE_LOAD) {
         x = 274;
         y = 214;
     }
-    if (MENU->page != LINE_ITEMS) {
+    if (menu.panel != LINE_ITEMS) {
         func_8001A5EC(select, x, y);
     }
     func_8001A550(TEXT_EXIT, 108, y);
-    MENU->blend = 0;
+    menu.blend = 0;
     switch (chosen) {
     case LINE_ITEMS:
         func_80018EB4();
@@ -497,8 +324,8 @@ void func_800195F4(void) {
         func_80018608(0);
         break;
     case LINE_QUIT:
-        if (MENU->page == LINE_QUIT) {
-            func_80016F4C(46, 100, FONT_SMALL, MENU->no, D_80078018[TEXT_REALLY_QUIT], NULL);
+        if (menu.panel == LINE_QUIT) {
+            func_80016F4C(46, 100, FONT_SMALL, menu.no, D_80078018[TEXT_REALLY_QUIT], NULL);
         }
         break;
     }
@@ -508,22 +335,22 @@ void func_800195F4(void) {
         u8* text = D_80078018[line->text];
         s32 color = line->color;
         s32 slide;
-        if (MENU->page != PAGE_NONE) {
+        if (menu.panel != PANEL_NONE) {
             color = 26;
         }
         if (D_800B3F74.state == CARD_NONE && (n == LINE_SAVE || n == LINE_LOAD)) {
             color = 26;
         }
-        if (n == chosen && (MENU->slide == 0 || MENU->page != PAGE_NONE)) {
+        if (n == chosen && (menu.slide == 0 || menu.panel != PANEL_NONE)) {
             color = 17;
         }
-        MENU->blend = 2;
+        menu.blend = 2;
         func_80015E18(line->font, func_800170EC(line->x, line->font, text), line->y, text, color, line->unk3);
-        slide = MENU->page == PAGE_NONE ? MENU->slide : 0;
+        slide = menu.panel == PANEL_NONE ? menu.slide : 0;
         if (n == chosen) {
             func_80015524(7, line->x - 33, line->y + slide - 16, 66, 18, 11, 0, 0);
         }
-        MENU->blend = 0;
+        menu.blend = 0;
     }
     func_8001D108(10, 17, 78, 160, FRAME_HALF, 13);
     func_8001B2F4(94, 8);
@@ -533,25 +360,11 @@ void func_800195F4(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_800199C4);
 #else
-enum { SOUND_BACK, SOUND_MOVE, SOUND_CHOOSE, SOUND_TEST, SOUND_NONE = 255 };
-typedef struct {
-    /* 0x00 */ u8 speech, music, sound; /* on */
-    /* 0x04 */ u16 speechVolume, musicVolume, soundVolume; /* 0..255 */
-    /* 0x0A */ u8 vibration;
-    /* 0x0B */ u8 controls; /* the type */
-    /* 0x0C */ u8 subtitles;
-    /* 0x0D */ u8 stereo; /* 1: a voice for each side (music.c), but the menu says "Mono" then, and "Stereo" for 0 */
-    /* 0x10 */ s32 unk10[2];
-} Options; /* size = 0x18 */
-AT(Options, speechVolume, 4);
-AT(Options, vibration, 0xA);
-SIZE(Options, 0x18);
-extern Options D_80077B34;
 void func_80015214(s32 sound, s32 volume);
 void func_80046244(s32 weapon);
 /* the weapon that is marked is taken */
 void func_800199C4(void) {
-    s32 chosen = MENU->row * 3 + MENU->column;
+    s32 chosen = menu.row * 3 + menu.column;
     s32 n = 0;
     s32 i;
     for (i = 1; i < WEAPONS; i++) {
@@ -559,7 +372,7 @@ void func_800199C4(void) {
         if (chosen == n) {
             if (ammo != 0) {
                 func_80046244(i);
-                func_80015214(SOUND_CHOOSE, D_80077B34.soundVolume);
+                func_80015214(SOUND_CHOOSE, D_80077B34.sound);
                 break;
             }
         } else if (ammo != 0) {
@@ -572,32 +385,10 @@ void func_800199C4(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_80019A74);
 #else
-#define BUTTON_TRIANGLE 0x10
-#define BUTTON_CROSS 0x40
-#define BUTTON_SELECT 0x100
-#define BUTTON_START 0x800
-#define BUTTON_UP 0x1000
-#define BUTTON_RIGHT 0x2000
-#define BUTTON_DOWN 0x4000
-#define BUTTON_LEFT 0x8000
-extern s32 D_80086368, D_80086408; /* a menu's buttons, new and down */
-extern s32 D_80077B64;             /* those that count again and again while they are down */
-extern u8 D_80077B6A;              /* all menus are to be left */
 #define LEAVE_AFTER 120            /* frames that select and start are down */
-enum {
-    MENU_TITLE,
-    MENU_LOAD,
-    MENU_OPTIONS,
-    MENU_TEST = 4,
-    MENU_LEVEL,
-    MENU_CONTROLS = 7,
-    MENU_CREDITS,
-    MENU_END, /* the credits when the game is over, then */
-    MENU_RATING = 13
-};
 extern u8 D_80078560[]; /* the options' lines, */
 extern u8 D_80078568;   /* so many */
-void func_800151BC(s32 menu);
+void func_800151BC(s32 page);
 void func_8001758C(void);
 void func_800175B4(s32 unused, s32 inLevel);
 void func_80017840(s32 unused);
@@ -610,30 +401,30 @@ void func_80019A74(void) {
     s32 new;
     s32 lines;
     if ((D_80086408 & (BUTTON_START | BUTTON_SELECT)) == (BUTTON_START | BUTTON_SELECT) || D_80077B6A) {
-        MENU->held++;
-        if (MENU->held > LEAVE_AFTER || D_80077B6A) {
+        menu.held++;
+        if (menu.held > LEAVE_AFTER || D_80077B6A) {
             leave = LEAVE_QUIT;
         }
     } else {
-        MENU->held = 0;
+        menu.held = 0;
     }
     new = D_80086368 & (BUTTON_LEFT | BUTTON_RIGHT | BUTTON_UP | BUTTON_DOWN | BUTTON_START | BUTTON_CROSS | BUTTON_TRIANGLE);
     if (new & (BUTTON_LEFT | BUTTON_RIGHT)) {
         new &= ~(BUTTON_UP | BUTTON_DOWN);
     }
-    if (MENU->right < 320) {
-        MENU->right += 8;
+    if (menu.right < 320) {
+        menu.right += 8;
     }
     lines = D_80078580;
     func_800195F4();
     D_80077B64 = BUTTON_UP | BUTTON_DOWN;
-    switch (MENU->page) {
+    switch (menu.panel) {
     case LINE_LOAD:
         func_80017FB0(0);
-        if (MENU->cardDone) {
-            MENU->page = PAGE_NONE;
-            if (MENU->cardDone == 2) {
-                MENU->leave = LEAVE_LOADED;
+        if (menu.cardDone) {
+            menu.panel = PANEL_NONE;
+            if (menu.cardDone == 2) {
+                menu.leave = LEAVE_LOADED;
             } else {
                 sound = SOUND_BACK;
             }
@@ -641,107 +432,107 @@ void func_80019A74(void) {
         break;
     case LINE_SAVE:
         func_80017840(0);
-        if (MENU->cardDone) {
-            MENU->page = PAGE_NONE;
+        if (menu.cardDone) {
+            menu.panel = PANEL_NONE;
             sound = SOUND_BACK;
         }
         break;
     case LINE_WEAPONS:
         D_80077B64 = 0;
         if (new & BUTTON_TRIANGLE) {
-            MENU->page = PAGE_NONE;
+            menu.panel = PANEL_NONE;
             sound = SOUND_BACK;
         }
         if (new & BUTTON_CROSS) {
             func_800199C4();
         }
         if (new & BUTTON_RIGHT) {
-            MENU->column++;
+            menu.column++;
             sound = SOUND_MOVE;
-            if (MENU->column == 3) {
-                MENU->column = 0;
+            if (menu.column == 3) {
+                menu.column = 0;
             }
         } else if (new & BUTTON_LEFT) {
-            if (MENU->column == 0) {
-                MENU->column = 3;
+            if (menu.column == 0) {
+                menu.column = 3;
             }
-            MENU->column--;
+            menu.column--;
             sound = SOUND_MOVE;
         } else if (new & BUTTON_DOWN) {
-            if (MENU->row < 3) {
-                MENU->row++;
+            if (menu.row < 3) {
+                menu.row++;
             }
             sound = SOUND_MOVE;
         } else if (new & BUTTON_UP) {
-            if (MENU->row != 0) {
-                MENU->row--;
+            if (menu.row != 0) {
+                menu.row--;
             }
             sound = SOUND_MOVE;
         }
         if (sound == SOUND_MOVE) {
-            MENU->clip = 0;
-            MENU->clipped = 0;
-            MENU->right = 109;
+            menu.clip = 0;
+            menu.clipped = 0;
+            menu.right = 109;
         }
         break;
     case LINE_ITEMS:
         D_80077B64 = 0;
         if (new & BUTTON_TRIANGLE) {
-            MENU->page = PAGE_NONE;
+            menu.panel = PANEL_NONE;
             sound = SOUND_BACK;
         }
         if (new & BUTTON_RIGHT) {
-            MENU->column++;
+            menu.column++;
             sound = SOUND_MOVE;
-            if (MENU->column == 4) {
-                MENU->column = 0;
+            if (menu.column == 4) {
+                menu.column = 0;
             }
         } else if (new & BUTTON_LEFT) {
-            if (MENU->column == 0) {
-                MENU->column = 4;
+            if (menu.column == 0) {
+                menu.column = 4;
             }
-            MENU->column--;
+            menu.column--;
             sound = SOUND_MOVE;
         } else if (new & BUTTON_DOWN) {
-            MENU->row++;
-            if (MENU->row == 4) {
-                MENU->row = 3;
-                if (MENU->firstItem + 16 < func_80018E64()) {
-                    MENU->firstItem += 4;
+            menu.row++;
+            if (menu.row == 4) {
+                menu.row = 3;
+                if (menu.firstItem + 16 < func_80018E64()) {
+                    menu.firstItem += 4;
                     sound = SOUND_MOVE;
                 }
             } else {
                 sound = SOUND_MOVE;
             }
         } else if (new & BUTTON_UP) {
-            if (MENU->row != 0) {
-                MENU->row--;
+            if (menu.row != 0) {
+                menu.row--;
                 sound = SOUND_MOVE;
-            } else if (MENU->firstItem != 0) {
-                MENU->firstItem -= 4;
+            } else if (menu.firstItem != 0) {
+                menu.firstItem -= 4;
                 sound = SOUND_MOVE;
             }
         }
         if (sound == SOUND_MOVE) {
-            MENU->clip = 0;
-            MENU->clipped = 0;
-            MENU->right = 106;
+            menu.clip = 0;
+            menu.clipped = 0;
+            menu.right = 106;
         }
         break;
     case LINE_OPTIONS:
         if (new & BUTTON_TRIANGLE) {
-            MENU->page = PAGE_NONE;
+            menu.panel = PANEL_NONE;
             sound = SOUND_BACK;
         }
-        func_8001AC88(D_80078560[MENU->line], 0);
+        func_8001AC88(D_80078560[menu.first], 0);
         break;
     case LINE_QUIT:
         if (new & (BUTTON_LEFT | BUTTON_RIGHT)) {
-            MENU->no ^= 1;
+            menu.no ^= 1;
             sound = SOUND_MOVE;
         }
         if (new & BUTTON_CROSS) {
-            if (MENU->no == 0) {
+            if (menu.no == 0) {
                 sound = SOUND_BACK;
                 leave = LEAVE_QUIT;
             } else {
@@ -749,60 +540,60 @@ void func_80019A74(void) {
             }
         }
         if (new & BUTTON_TRIANGLE) {
-            MENU->page = PAGE_NONE;
+            menu.panel = PANEL_NONE;
             sound = SOUND_BACK;
         }
         break;
     default:
-        MENU->column = 0;
-        MENU->row = 0;
-        if (MENU->slide == 0) {
+        menu.column = 0;
+        menu.row = 0;
+        if (menu.slide == 0) {
             if (new & BUTTON_UP) {
-                if (MENU->item != 0) {
-                    MENU->item--;
-                    MENU->slide = 18;
+                if (menu.choice != 0) {
+                    menu.choice--;
+                    menu.slide = 18;
                 } else {
-                    MENU->item = lines - 1;
+                    menu.choice = lines - 1;
                 }
-                func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+                func_80015214(SOUND_MOVE, D_80077B34.sound);
             }
             if (new & BUTTON_DOWN) {
-                MENU->item++;
-                if (MENU->item == lines) {
-                    MENU->item = 0;
+                menu.choice++;
+                if (menu.choice == lines) {
+                    menu.choice = 0;
                 } else {
-                    MENU->slide = -18;
+                    menu.slide = -18;
                 }
-                func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+                func_80015214(SOUND_MOVE, D_80077B34.sound);
             }
         }
-        if (MENU->slide != 0) {
-            MENU->slide += MENU->slide < 0 ? 2 : -2;
+        if (menu.slide != 0) {
+            menu.slide += menu.slide < 0 ? 2 : -2;
         } else if (new & BUTTON_CROSS) {
-            switch (D_80078578[MENU->item]) {
+            switch (D_80078578[menu.choice]) {
             case LINE_WEAPONS:
-                MENU->page = LINE_WEAPONS;
-                MENU->unk5 = 0;
-                MENU->weapon = WEAPON_NONE;
-                MENU->clip = 0;
-                MENU->clipped = 0;
-                MENU->right = 109;
+                menu.panel = LINE_WEAPONS;
+                menu.unk5 = 0;
+                menu.weapon = WEAPON_NONE;
+                menu.clip = 0;
+                menu.clipped = 0;
+                menu.right = 109;
                 sound = SOUND_CHOOSE;
                 break;
             case LINE_ITEMS:
-                MENU->page = LINE_ITEMS;
-                MENU->firstItem = 0;
-                MENU->column = 0;
-                MENU->row = 0;
-                MENU->clip = 0;
-                MENU->clipped = 0;
-                MENU->right = 106;
+                menu.panel = LINE_ITEMS;
+                menu.firstItem = 0;
+                menu.column = 0;
+                menu.row = 0;
+                menu.clip = 0;
+                menu.clipped = 0;
+                menu.right = 106;
                 sound = SOUND_CHOOSE;
                 break;
             case LINE_OPTIONS:
-                func_800151BC(MENU_LEVEL);
-                MENU->page = LINE_OPTIONS;
-                MENU->line = 0;
+                func_800151BC(PAGE_LEVEL);
+                menu.panel = LINE_OPTIONS;
+                menu.first = 0;
                 sound = SOUND_CHOOSE;
                 break;
             case LINE_SAVE:
@@ -811,7 +602,7 @@ void func_80019A74(void) {
                     break;
                 }
                 func_8001758C();
-                MENU->page = LINE_SAVE;
+                menu.panel = LINE_SAVE;
                 sound = SOUND_CHOOSE;
                 break;
             case LINE_LOAD:
@@ -822,8 +613,8 @@ void func_80019A74(void) {
                 leave = LEAVE_GO_ON;
                 break;
             case LINE_QUIT:
-                MENU->page = LINE_QUIT;
-                MENU->no = 1;
+                menu.panel = LINE_QUIT;
+                menu.no = 1;
                 break;
             }
         } else if (new & (BUTTON_START | BUTTON_TRIANGLE)) {
@@ -832,14 +623,14 @@ void func_80019A74(void) {
         break;
     }
     if (leave) {
-        if (MENU->flags & 1) {
-            MENU->menu = MENU_TITLE;
-        } else if (MENU->leave == 0) {
-            MENU->leave = leave == LEAVE_QUIT ? LEAVE_QUIT : LEAVE_GO_ON;
+        if (menu.flags & 1) {
+            menu.page = PAGE_TITLE;
+        } else if (menu.leave == 0) {
+            menu.leave = leave == LEAVE_QUIT ? LEAVE_QUIT : LEAVE_GO_ON;
         }
     }
     if (sound != SOUND_NONE) {
-        func_80015214(sound, D_80077B34.soundVolume);
+        func_80015214(sound, D_80077B34.sound);
     }
 }
 #endif
@@ -850,36 +641,36 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001A164);
 void func_800151E4(void);
 /* a page of the title's menu: a saved game is loaded */
 void func_8001A164(void) {
-    if (D_800B3F74.state == CARD_NONE && MENU->unkF == 0x10) {
-        MENU->unkF |= 0x20;
+    if (D_800B3F74.state == CARD_NONE && menu.seek == SEEK_WAITS) {
+        menu.seek |= SEEK_NEW_CARD;
     }
-    if (D_800B3F74.state == CARD_OK && MENU->unkF & 0x20) {
-        MENU->unkF = (MENU->unkF | 1) & ~0x20;
+    if (D_800B3F74.state == CARD_OK && menu.seek & SEEK_NEW_CARD) {
+        menu.seek = (menu.seek | SEEK_LEVEL) & ~SEEK_NEW_CARD;
     }
     func_80017FB0(1);
     if (D_800B3F74.count >= 2) {
-        func_8001A5EC(MENU->cardAsks == SAYS_LOAD_FAILED ? TEXT_EXIT : TEXT_SELECT, 236, 214);
+        func_8001A5EC(menu.box == BOX_FORMAT ? TEXT_EXIT : TEXT_SELECT, 236, 214);
     }
     func_8001A550(TEXT_EXIT, 68, 214);
-    MENU->page = LINE_LOAD;
+    menu.panel = LINE_LOAD;
     func_80018608(1);
     func_8001B2F4(56, 8);
-    if (MENU->cardAsks == 0) {
+    if (menu.box == 0) {
         if ((D_80086408 & (BUTTON_START | BUTTON_SELECT)) == (BUTTON_START | BUTTON_SELECT)) {
-            MENU->held++;
-            if (MENU->held > LEAVE_AFTER) {
-                MENU->cardDone = 1;
+            menu.held++;
+            if (menu.held > LEAVE_AFTER) {
+                menu.cardDone = 1;
             }
         } else {
-            MENU->held = 0;
+            menu.held = 0;
         }
     }
-    if (MENU->cardDone) {
+    if (menu.cardDone) {
         func_800151E4();
-        if (MENU->cardDone == 2) {
-            MENU->leave = LEAVE_LOADED;
+        if (menu.cardDone == 2) {
+            menu.leave = LEAVE_LOADED;
         } else {
-            func_80015214(SOUND_BACK, D_80077B34.soundVolume);
+            func_80015214(SOUND_BACK, D_80077B34.sound);
         }
     }
 }
@@ -888,8 +679,6 @@ void func_8001A164(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001A300);
 #else
-#define TEXT_SAVE_TITLE 12 /* "PM00:00:                       " */
-#define TEXT_SAVE_NAME 13  /* "BASLUS-00884PM000000" */
 typedef struct {
     u8 text[32];
 } SaveTitle;
@@ -902,8 +691,8 @@ void func_8001A300(u8* title) {
     u8 time[8];
     u8* level;
     u8* to;
-    sprintf((char*)time, D_8007E3EC, MENU->hours, MENU->minutes);
-    level = D_80078018[TEXT_LEVELS + MENU->level];
+    sprintf((char*)time, D_8007E3EC, menu.hours, menu.minutes);
+    level = D_80078018[TEXT_LEVELS + menu.level];
     *(SaveTitle*)title = *(SaveTitle*)D_80078018[TEXT_SAVE_TITLE];
     title[2] = time[0];
     title[3] = time[1];
@@ -913,7 +702,7 @@ void func_8001A300(u8* title) {
         *to = *level;
     }
     *(SaveTime*)&D_80078018[TEXT_SAVE_NAME][16] = *(SaveTime*)time;
-    D_80078018[TEXT_SAVE_NAME][15] = 'A' + MENU->level;
+    D_80078018[TEXT_SAVE_NAME][15] = 'A' + menu.level;
 }
 #endif
 
@@ -964,10 +753,10 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001A550);
 void func_8001A550(s32 text, s32 x, s32 y) {
     if (x == 0 && y == 0) {
         x = 24;
-        y = 216 << MENU->big;
+        y = 216 << menu.big;
     }
     x = func_80015E18(FONT_BIG, x, y, D_80078018[text], 4, 0);
-    func_80015738(396, x + 4, y - (17 << MENU->big), 20, 0, 0);
+    func_80015738(396, x + 4, y - (17 << menu.big), 20, 0, 0);
 }
 #endif
 
@@ -1100,7 +889,7 @@ void func_8001A91C(void) {
     s32 i;
     for (i = 0; i < BUTTON_TEXTS; i++) {
         ButtonText* b = &D_80077EE0[i];
-        s32 type = MENU->controls & ~CONTROLS_SHOWN;
+        s32 type = menu.state & ~CONTROLS_SHOWN;
         s32 x = b->x;
         s32 y = b->y;
         if (b->text[0] & 0x8000) {
@@ -1109,7 +898,7 @@ void func_8001A91C(void) {
         func_8001597C(FONT_SMALL, x, y, D_80078018[b->text[type] & 0x7FFF], 20);
     }
     for (line = D_80077E04; line < &D_80077E04[BUTTON_LINES]; line++) {
-        if ((MENU->controls & ~CONTROLS_SHOWN) == 1 && line->x0 & LINE_NOT_1) {
+        if ((menu.state & ~CONTROLS_SHOWN) == 1 && line->x0 & LINE_NOT_1) {
             continue;
         }
         func_80015C90(line, 0, 0, 0);
@@ -1119,7 +908,7 @@ void func_8001A91C(void) {
     func_80015738(GLYPH_CONTROLLER, 160 - (D_800B2F3C[GLYPH_CONTROLLER].width >> 1), 100, 20, 0, 0);
     func_80015738(11, 50, 68, 20, 0, 0);
     func_80015738(12, 254, 68, 20, 0, 0);
-    number[0] = '1' + (MENU->controls & ~CONTROLS_SHOWN);
+    number[0] = '1' + (menu.state & ~CONTROLS_SHOWN);
     number[1] = 0;
     func_8001597C(FONT_BIG, 160 - func_80015B10(FONT_BIG, number) / 2, 82, number, 20);
 }
@@ -1135,27 +924,27 @@ extern u16 D_80077F50[]; /* what is said to try how loud that is */
 void func_8004C490(s32 id);
 /* when a volume was changed: how loud that is */
 void func_8001AB78(void) {
-    if (MENU->soundChange & CHANGE_OVER) {
-        MENU->soundChange = 0;
-        func_80015214(SOUND_TEST, D_80077B34.soundVolume);
+    if (menu.soundChange & CHANGE_OVER) {
+        menu.soundChange = 0;
+        func_80015214(SOUND_TEST, D_80077B34.sound);
     }
-    if (MENU->musicChange & CHANGE_OVER) {
-        MENU->musicChange = 0;
-        if (!(MENU->flags & 1)) {
-            func_80015214(SOUND_TEST, D_80077B34.musicVolume);
+    if (menu.musicChange & CHANGE_OVER) {
+        menu.musicChange = 0;
+        if (!(menu.flags & 1)) {
+            func_80015214(SOUND_TEST, D_80077B34.music);
         }
     }
-    if (MENU->speechChange & CHANGE_OVER) {
-        if (MENU->flags & 1) {
-            func_8004C490(D_80077F50[MENU->speechSample]);
-            MENU->speechSample++;
-            if (MENU->speechSample >= SPEECH_SAMPLES) {
-                MENU->speechSample = 0;
+    if (menu.speechChange & CHANGE_OVER) {
+        if (menu.flags & 1) {
+            func_8004C490(D_80077F50[menu.speechSample]);
+            menu.speechSample++;
+            if (menu.speechSample >= SPEECH_SAMPLES) {
+                menu.speechSample = 0;
             }
         } else {
-            func_80015214(SOUND_TEST, D_80077B34.speechVolume);
+            func_80015214(SOUND_TEST, D_80077B34.speech);
         }
-        MENU->speechChange = 0;
+        menu.speechChange = 0;
     }
 }
 #endif
@@ -1176,7 +965,7 @@ s32 func_8001E764(s32 less, s32 more, u16* volume, u8* on, s32 speech);
 static inline void toggle_vibration(void) {
     if (D_80077754 != 0) {
         D_80077B34.vibration ^= 1;
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
         if (D_80077B34.vibration) {
             func_80010BEC(7);
         } else {
@@ -1187,16 +976,16 @@ static inline void toggle_vibration(void) {
     }
 }
 static inline void toggle_stereo(void) {
-    D_80077B34.stereo ^= 1;
-    func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+    D_80077B34.mono ^= 1;
+    func_80015214(SOUND_MOVE, D_80077B34.sound);
     func_80013218(0);
     func_80013218(1);
 }
 static inline void toggle_subtitles(void) {
     D_80077B34.subtitles ^= 1;
-    func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+    func_80015214(SOUND_MOVE, D_80077B34.sound);
     if (!D_80077B34.subtitles) { /* (one of both there is always) */
-        D_80077B34.speech = 1;
+        D_80077B34.speechOn = 1;
     }
 }
 /* the page of options: what the buttons do; `option` is the marked one */
@@ -1206,25 +995,25 @@ void func_8001AC88(s32 option, s32 title) {
     s32 more = D_80086408 & BUTTON_RIGHT;
     s32 sideways = D_80086368 & (BUTTON_LEFT | BUTTON_RIGHT);
     s32 silent = title && D_8009AE88 == -1;
-    if (MENU->slide != 0) {
-        MENU->slide += MENU->slide < 0 ? 2 : -2;
+    if (menu.slide != 0) {
+        menu.slide += menu.slide < 0 ? 2 : -2;
         new &= ~BUTTON_CROSS;
     }
-    if (new & BUTTON_UP && MENU->slide == 0) {
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
-        if (MENU->line == 0) {
-            MENU->line = D_80078568;
+    if (new & BUTTON_UP && menu.slide == 0) {
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
+        if (menu.first == 0) {
+            menu.first = D_80078568;
         } else {
-            MENU->slide = 18;
+            menu.slide = 18;
         }
-        MENU->line--;
-    } else if (new & BUTTON_DOWN && MENU->slide == 0) {
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
-        MENU->line++;
-        if (MENU->line >= D_80078568) {
-            MENU->line = 0;
+        menu.first--;
+    } else if (new & BUTTON_DOWN && menu.slide == 0) {
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
+        menu.first++;
+        if (menu.first >= D_80078568) {
+            menu.first = 0;
         } else {
-            MENU->slide = -18;
+            menu.slide = -18;
         }
     } else if (new & BUTTON_CROSS) {
         switch (option) {
@@ -1238,72 +1027,72 @@ void func_8001AC88(s32 option, s32 title) {
             toggle_subtitles();
             break;
         case LINE_SPEECH:
-            D_80077B34.speech ^= 1;
-            if (D_80077B34.speech) {
-                MENU->speechChange |= CHANGE_OVER;
+            D_80077B34.speechOn ^= 1;
+            if (D_80077B34.speechOn) {
+                menu.speechChange |= CHANGE_OVER;
             } else {
                 D_80077B34.subtitles = 1;
             }
-            if (D_80077B34.speechVolume == 0) {
-                D_80077B34.speech = 0;
+            if (D_80077B34.speech == 0) {
+                D_80077B34.speechOn = 0;
             }
             break;
         case LINE_MUSIC:
-            D_80077B34.music ^= 1;
-            if (D_80077B34.music) {
-                MENU->musicChange |= CHANGE_OVER;
+            D_80077B34.musicOn ^= 1;
+            if (D_80077B34.musicOn) {
+                menu.musicChange |= CHANGE_OVER;
             }
-            if (D_80077B34.musicVolume == 0) {
-                D_80077B34.music = 0;
+            if (D_80077B34.music == 0) {
+                D_80077B34.musicOn = 0;
             }
             func_80030B38(silent);
             break;
         case LINE_SOUND:
-            D_80077B34.sound ^= 1;
-            if (D_80077B34.sound) {
-                MENU->soundChange |= CHANGE_OVER;
+            D_80077B34.soundOn ^= 1;
+            if (D_80077B34.soundOn) {
+                menu.soundChange |= CHANGE_OVER;
             }
-            if (D_80077B34.soundVolume == 0) {
-                D_80077B34.sound = 0;
+            if (D_80077B34.sound == 0) {
+                D_80077B34.soundOn = 0;
             }
             break;
         case LINE_CONTROLS:
         case LINE_CREDITS:
-            func_800151BC(MENU->menu);
-            MENU->menu = option == LINE_CONTROLS ? MENU_CONTROLS : MENU_CREDITS;
-            MENU->held = 0;
+            func_800151BC(menu.page);
+            menu.page = option == LINE_CONTROLS ? PAGE_CONTROLS : PAGE_CREDITS;
+            menu.held = 0;
             func_8001525C();
-            func_80015214(SOUND_CHOOSE, D_80077B34.soundVolume);
+            func_80015214(SOUND_CHOOSE, D_80077B34.sound);
             break;
         }
     }
     if (less || more) {
         switch (option) {
         case LINE_SOUND:
-            MENU->soundChange = func_8001E764(less, more, &D_80077B34.soundVolume, &D_80077B34.sound, 0);
+            menu.soundChange = func_8001E764(less, more, &D_80077B34.sound, &D_80077B34.soundOn, 0);
             break;
         case LINE_MUSIC: {
-            s32 on = D_80077B34.music;
-            MENU->musicChange = func_8001E764(less, more, &D_80077B34.musicVolume, &D_80077B34.music, 0);
-            if (MENU->musicChange != on) {
+            s32 on = D_80077B34.musicOn;
+            menu.musicChange = func_8001E764(less, more, &D_80077B34.music, &D_80077B34.musicOn, 0);
+            if (menu.musicChange != on) {
                 func_80030B38(silent);
             }
             break;
         }
         case LINE_SPEECH:
-            MENU->speechChange = func_8001E764(less, more, &D_80077B34.speechVolume, &D_80077B34.speech, 1);
-            D_80077AEC = (D_80077B34.speechVolume * 0x3FFF >> 8) + 1;
+            menu.speechChange = func_8001E764(less, more, &D_80077B34.speech, &D_80077B34.speechOn, 1);
+            D_80077AEC = (D_80077B34.speech * 0x3FFF >> 8) + 1;
             break;
         }
     } else {
-        if (MENU->soundChange & CHANGE_GOES_ON) {
-            MENU->soundChange = CHANGE_OVER;
+        if (menu.soundChange & CHANGE_GOES_ON) {
+            menu.soundChange = CHANGE_OVER;
         }
-        if (MENU->musicChange & CHANGE_GOES_ON) {
-            MENU->musicChange = CHANGE_OVER;
+        if (menu.musicChange & CHANGE_GOES_ON) {
+            menu.musicChange = CHANGE_OVER;
         }
-        if (MENU->speechChange & CHANGE_GOES_ON) {
-            MENU->speechChange = CHANGE_OVER;
+        if (menu.speechChange & CHANGE_GOES_ON) {
+            menu.speechChange = CHANGE_OVER;
         }
     }
     func_8001AB78();
@@ -1331,9 +1120,9 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001B2F4);
 #else
 /* the game's name, in two pictures one below the other */
 void func_8001B2F4(s32 x, s32 y) {
-    y <<= MENU->big;
+    y <<= menu.big;
     func_80015524(0, x, y, 0, 120, 20, 0, 0);
-    func_80015524(1, x, y + (120 << MENU->big), 0, 120, 20, 0, 0);
+    func_80015524(1, x, y + (120 << menu.big), 0, 120, 20, 0, 0);
 }
 #endif
 
@@ -1344,25 +1133,25 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001B390);
 void func_8001B390(void) {
     s32 back = 0;
     if ((D_80086408 & (BUTTON_START | BUTTON_SELECT)) == (BUTTON_START | BUTTON_SELECT) || D_80077B6A) {
-        MENU->held++;
-        if (MENU->held > LEAVE_AFTER || D_80077B6A) {
+        menu.held++;
+        if (menu.held > LEAVE_AFTER || D_80077B6A) {
             back = 1;
         }
     } else {
-        MENU->held = 0;
+        menu.held = 0;
     }
-    MENU->page = LINE_OPTIONS;
-    MENU->line = MENU->option;
+    menu.panel = LINE_OPTIONS;
+    menu.first = menu.option;
     func_80017234(1);
     if (D_80086368 & BUTTON_TRIANGLE) {
         back = 1;
         func_8001525C();
     }
-    func_8001AC88(D_80078560[MENU->option], 1);
-    MENU->option = MENU->line;
+    func_8001AC88(D_80078560[menu.option], 1);
+    menu.option = menu.first;
     if (back) {
         func_800151E4();
-        func_80015214(SOUND_BACK, D_80077B34.soundVolume);
+        func_80015214(SOUND_BACK, D_80077B34.sound);
     }
 }
 #endif
@@ -1372,11 +1161,11 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001B4A4);
 #else
 /* the page of the controls' types: one is chosen */
 void func_8001B4A4(void) {
-    s32 type = MENU->controls & ~CONTROLS_SHOWN;
+    s32 type = menu.state & ~CONTROLS_SHOWN;
     s32 new, back;
-    if (MENU->controls == 0) {
-        MENU->controls = D_80077B34.controls | CONTROLS_SHOWN;
-        type = MENU->controls & ~CONTROLS_SHOWN;
+    if (menu.state == 0) {
+        menu.state = D_80077B34.controls | CONTROLS_SHOWN;
+        type = menu.state & ~CONTROLS_SHOWN;
     }
     new = D_80086368;
     back = new & BUTTON_TRIANGLE;
@@ -1388,33 +1177,33 @@ void func_8001B4A4(void) {
     func_8001B2F4(56, 8);
     if (new & BUTTON_LEFT) {
         type = type != 0 ? type - 1 : 2;
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
     }
     if (new & BUTTON_RIGHT) {
         type = type < 2 ? type + 1 : 0;
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
     }
     if (new & BUTTON_CROSS) {
         func_800151E4();
         D_80077B34.controls = type;
-        func_80015214(SOUND_CHOOSE, D_80077B34.soundVolume);
+        func_80015214(SOUND_CHOOSE, D_80077B34.sound);
     }
     if ((D_80086408 & (BUTTON_START | BUTTON_SELECT)) == (BUTTON_START | BUTTON_SELECT)) {
-        MENU->held++;
-        if (MENU->held > LEAVE_AFTER) {
+        menu.held++;
+        if (menu.held > LEAVE_AFTER) {
             D_80077B6A = 1;
             back = 1;
         }
     } else {
-        MENU->held = 0;
+        menu.held = 0;
     }
     if (back) {
         func_800151E4();
         if (!D_80077B6A) {
-            func_80015214(SOUND_BACK, D_80077B34.soundVolume);
+            func_80015214(SOUND_BACK, D_80077B34.sound);
         }
     }
-    MENU->controls = type | CONTROLS_SHOWN;
+    menu.state = type | CONTROLS_SHOWN;
 }
 #endif
 
@@ -1466,9 +1255,6 @@ s32 func_8001B6B0(u8** text, s32* line, s32 mode, s32 light) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001B794);
 #else
-extern DispEnv D_80088898[2];
-extern DrawEnv D_800888C0[2];
-extern s32 D_80077928; /* which one is drawn into */
 extern s32 D_800B2F14; /* the credits: which lines of the picture come first (0, 1) */
 extern Rect D_80077FAC; /* where their text is in VRAM */
 void func_80015330(s32 color); /* a few pixels in the corner, at once */
@@ -1483,8 +1269,8 @@ s32 VSync(s32 mode);
 /* the credits begin: a picture of 480 lines, interlaced; and their text comes from VRAM */
 void func_8001B794(void) {
     Rect corner;
-    MENU->dark = 4;
-    MENU->big = 1;
+    menu.dark = 4;
+    menu.big = 1;
     func_8006189C(0);
     func_80063F70(&D_800888C0[0], 0, 0, 320, 480);
     func_80063F70(&D_800888C0[1], 0, 0, 320, 480);
@@ -1525,10 +1311,10 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001B950);
 /* to the credits, from another menu */
 void func_8001B950(void) {
     D_800B2F14 = 1;
-    MENU->saved.draw[0] = D_800888C0[0];
-    MENU->saved.draw[1] = D_800888C0[1];
-    MENU->saved.disp[0] = D_80088898[0];
-    MENU->saved.disp[1] = D_80088898[1];
+    menu.saved.draw[0] = D_800888C0[0];
+    menu.saved.draw[1] = D_800888C0[1];
+    menu.saved.disp[0] = D_80088898[0];
+    menu.saved.disp[1] = D_80088898[1];
     func_8001B794();
 }
 #endif
@@ -1544,22 +1330,22 @@ s32 func_8001BA88(void) {
     s32 over = 0;
     s32 shown = 0;
     s32 y = 0; /* from the start of them all */
-    s32 top = (MENU->credits >> 16) + D_800B2F14;
-    s32 end = top + (CREDITS_HEIGHT << MENU->big);
+    s32 top = (menu.credits >> 16) + D_800B2F14;
+    s32 end = top + (CREDITS_HEIGHT << menu.big);
     TextLine* title = &D_800783F8[LINE_CREDITS_TITLE];
     u8* text;
     s32 line;
-    if (MENU->dark >= 2) {
-        MENU->dark--;
+    if (menu.dark >= 2) {
+        menu.dark--;
     }
     text = D_80078018[TEXT_CREDITS];
-    func_8001597C(title->font, func_800170EC(160, FONT_BIG, text), title->y << MENU->big, text, 30);
+    func_8001597C(title->font, func_800170EC(160, FONT_BIG, text), title->y << menu.big, text, 30);
     func_8001A550(TEXT_EXIT, 0, 0);
-    MENU->blend = 2;
+    menu.blend = 2;
     for (line = 0; line < CREDITS_LINES; line++) {
         if (top < y && y < end) {
-            s32 at = y - top + (58 << MENU->big);
-            s32 light = (y - top) >> MENU->big; /* (darker at both edges) */
+            s32 at = y - top + (58 << menu.big);
+            s32 light = (y - top) >> menu.big; /* (darker at both edges) */
             s32 mode, width;
             if (light >= 90) {
                 light = 179 - light;
@@ -1576,17 +1362,17 @@ s32 func_8001BA88(void) {
                 func_8001597C(FONT_BIG, 160 - (width >> 1), at, text, 0);
             } else if (mode == 1) {
                 func_8001597C(FONT_BIG, 136 - width, at, text, 0);
-                text += MENU->count + 1;
+                text += menu.count + 1;
                 func_8001597C(FONT_BIG, 160, at, text, 0);
             }
             shown++;
         }
-        y += 18 << MENU->big;
+        y += 18 << menu.big;
     }
-    MENU->blend = 0;
-    MENU->credits += 1 << 16;
-    if (shown == 0 && MENU->credits >> 16 > CREDITS_HEIGHT << MENU->big) {
-        MENU->credits = 0;
+    menu.blend = 0;
+    menu.credits += 1 << 16;
+    if (shown == 0 && menu.credits >> 16 > CREDITS_HEIGHT << menu.big) {
+        menu.credits = 0;
         func_8001B794();
         over = 1;
     }
@@ -1602,34 +1388,34 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001BD58);
 void func_8001BD58(void) {
     s32 over = func_8001BA88();
     s32 back = D_80086368 & BUTTON_TRIANGLE;
-    if (over && MENU->menu == MENU_END) {
+    if (over && menu.page == PAGE_THE_END) {
         back = 1;
     }
     if ((D_80086408 & (BUTTON_START | BUTTON_SELECT)) == (BUTTON_START | BUTTON_SELECT) || D_80077B6A) {
-        MENU->held++;
-        if (MENU->held > LEAVE_AFTER) {
+        menu.held++;
+        if (menu.held > LEAVE_AFTER) {
             back = 1;
             D_80077B6A = 1;
         }
     } else {
-        MENU->held = 0;
+        menu.held = 0;
     }
     if (back) {
-        MENU->dark = 3;
-        MENU->big = 0;
+        menu.dark = 3;
+        menu.big = 0;
         func_8006189C(0);
         VSync(1);
-        D_800888C0[0] = MENU->saved.draw[0];
-        D_800888C0[1] = MENU->saved.draw[1];
-        D_80088898[0] = MENU->saved.disp[0];
-        D_80088898[1] = MENU->saved.disp[1];
-        if (MENU->menu == MENU_END) {
-            MENU->menu = MENU_RATING;
+        D_800888C0[0] = menu.saved.draw[0];
+        D_800888C0[1] = menu.saved.draw[1];
+        D_80088898[0] = menu.saved.disp[0];
+        D_80088898[1] = menu.saved.disp[1];
+        if (menu.page == PAGE_THE_END) {
+            menu.page = PAGE_RATING;
         } else {
             func_800151E4();
         }
         if (!D_80077B6A) {
-            func_80015214(SOUND_BACK, D_80077B34.soundVolume);
+            func_80015214(SOUND_BACK, D_80077B34.sound);
         }
     }
 }
@@ -1710,8 +1496,8 @@ INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001C284);
 void func_8001C284(void) {
     func_8001C04C();
     if (D_80086368 & BUTTON_TRIANGLE) {
-        MENU->leave = LEAVE_GO_ON;
-        func_80015214(SOUND_BACK, D_80077B34.soundVolume);
+        menu.leave = LEAVE_GO_ON;
+        func_80015214(SOUND_BACK, D_80077B34.sound);
     }
 }
 #endif
@@ -1738,64 +1524,64 @@ void func_8001C2D4(void) {
     func_8001A550(TEXT_EXIT, 0, 0);
     if (D_80086368 & BUTTON_TRIANGLE) {
         func_8001525C();
-        func_80015214(SOUND_BACK, D_80077B34.soundVolume);
-        MENU->menu = MENU_TITLE;
+        func_80015214(SOUND_BACK, D_80077B34.sound);
+        menu.page = PAGE_TITLE;
         if (D_80086368 & BUTTON_TRIANGLE) {
             func_80014750();
             func_8001525C();
-            MENU->menu = MENU_TITLE;
+            menu.page = PAGE_TITLE;
         }
     }
     if (D_80086368 & BUTTON_UP) {
-        if (MENU->testLine == 0) {
-            MENU->testLine = D_80078588;
+        if (menu.testLine == 0) {
+            menu.testLine = D_80078588;
         }
-        MENU->testLine--;
+        menu.testLine--;
         func_8001525C();
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
     }
     if (D_80086368 & BUTTON_DOWN) {
-        MENU->testLine++;
-        if (MENU->testLine == D_80078588) {
-            MENU->testLine = 0;
+        menu.testLine++;
+        if (menu.testLine == D_80078588) {
+            menu.testLine = 0;
         }
         func_8001525C();
-        func_80015214(SOUND_MOVE, D_80077B34.soundVolume);
+        func_80015214(SOUND_MOVE, D_80077B34.sound);
     }
-    line = D_80078584[MENU->testLine];
+    line = D_80078584[menu.testLine];
     if (line == LINE_TEST_LEVEL) {
-        if (more && MENU->level < LEVELS - 1) {
-            MENU->level++;
+        if (more && menu.level < LEVELS - 1) {
+            menu.level++;
         }
-        if (less && MENU->level != 0) {
-            MENU->level--;
+        if (less && menu.level != 0) {
+            menu.level--;
         }
     }
     if (line == LINE_TEST_SOUND) {
-        if (more && MENU->testSound < D_80099110) {
-            MENU->testSound++;
+        if (more && menu.testSound < D_80099110) {
+            menu.testSound++;
         }
-        if (less && MENU->testSound != 0) {
-            MENU->testSound--;
+        if (less && menu.testSound != 0) {
+            menu.testSound--;
         }
         if (D_80086368 & BUTTON_CROSS) {
             func_8001525C();
-            func_80015214(MENU->testSound, D_80077B34.soundVolume);
+            func_80015214(menu.testSound, D_80077B34.sound);
         }
     }
     if (line == LINE_TEST_IMMORTAL && (less || more)) {
         D_800B6AE4 ^= 1;
     }
     if (line == LINE_TEST_MOVIE) {
-        if (more && MENU->movie < LAST_MOVIE) {
-            MENU->movie++;
+        if (more && menu.testMovie < LAST_MOVIE) {
+            menu.testMovie++;
         }
-        if (less && MENU->movie != 0) {
-            MENU->movie--;
+        if (less && menu.testMovie != 0) {
+            menu.testMovie--;
         }
         if (D_80086368 & BUTTON_CROSS) {
             func_8001F228(0);
-            func_80015F5C(MENU->movie);
+            func_80015F5C(menu.testMovie);
             func_8001F228(1);
             func_80014750();
             func_8001DD08(0);
@@ -1808,16 +1594,16 @@ void func_8001C2D4(void) {
         func_8001597C(t->font, t->x, t->y, D_80078018[t->text], D_80078584[i] == line ? 17 : t->color);
     }
     y = D_800783F8[D_80078584[0]].y;
-    func_8001597C(FONT_BIG, 96, y, D_80078018[TEXT_LEVELS + MENU->level], 7);
+    func_8001597C(FONT_BIG, 96, y, D_80078018[TEXT_LEVELS + menu.level], 7);
     y += 18;
     for (i = 1; i < D_80078588; i++) {
         switch (D_80078584[i]) {
         case LINE_TEST_SOUND:
-            sprintf(number, D_8007E384, MENU->testSound);
+            sprintf(number, D_8007E384, menu.testSound);
             func_8001597C(FONT_BIG, 96, y, (u8*)number, 7);
             break;
         case LINE_TEST_MOVIE:
-            sprintf(number, D_8007E384, MENU->movie);
+            sprintf(number, D_8007E384, menu.testMovie);
             func_8001597C(FONT_BIG, 96, y, (u8*)number, 7);
             break;
         case LINE_TEST_IMMORTAL:
