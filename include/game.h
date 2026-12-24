@@ -152,8 +152,8 @@ typedef struct {
 #define CAMERA_JUMPS 4         /* it is there at once */
 #define CAMERA_FAST 0x10
 typedef struct {
-    /* 0x000 */ void* unk0;
-    /* 0x004 */ void* unk4;
+    /* 0x000 */ u32* modelPoints; /* all models': ModelPart.points, */
+    /* 0x004 */ u32* modelFaces;  /* and .firstFace */
     /* 0x008 */ s32 unk8;
     /* 0x00C */ void* unkC;
     /* 0x010 */ void* unk10;
@@ -312,13 +312,16 @@ typedef struct {
 
 /* ---- what an actor looks like: a model's parts, each with a matrix ---- */
 typedef struct {
-    /* 0x00 */ s32 unk0;         /* byte 2: how many points, 3: the first one's place (bit 7: and the next part, too) */
-    /* 0x04 */ u16 unk4;
+    /* 0x00 */ u16 points;       /* its first one, in Level.modelPoints (words) */
+    /* 0x02 */ u8 pointCount;
+    /* 0x03 */ s8 at;            /* the number its first point has for the faces; PART_GOES_ON: and the next part, too */
+    /* 0x04 */ u16 firstFace;    /* (in Level.modelFaces, words) */
     /* 0x06 */ u8 faces, quads;  /* all of them, and those with four corners */
-    /* 0x08 */ SVec center;      /* (pad: not 0: another routine draws it, with other faces: 0x80084F10) */
+    /* 0x08 */ SVec center;      /* (pad: not 0: it is shiny, and what it mirrors is this texture (* 8)) */
     /* 0x10 */ s16 unk10[3];
     /* 0x16 */ s16 radius;
 } ModelPart; /* size = 0x18 */
+#define PART_GOES_ON -0x80
 SIZE(ModelPart, 0x18);
 typedef struct {
     /* 0x00 */ u8 unk0, groups; /* (AnimSeq.groups) */

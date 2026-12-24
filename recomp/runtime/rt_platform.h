@@ -166,7 +166,7 @@ void plat_gpu_boost_helper(int on);
 void rt_gpu_worker_n(volatile int* stop, int idx);
 void rt_gpu_worker(volatile int* stop);
 extern uint32_t g_rt_gpu_split, g_rt_gpu_barriers; /* two workers: telemetry */
-/* Frameskip, one worker only: when the game has queued two more vblanks
+/* Frameskip, one worker only: when the game has queued three more vblanks
  * behind the frame the worker is about to draw, that frame's primitives into
  * the display buffers are dropped (VRAM transfers, fills, state and drawing
  * elsewhere in VRAM still run) and its buffer is presented as `stale`. At
@@ -179,9 +179,14 @@ extern uint64_t g_rt_gpu_prod_wait_us; /* the CPU's thread waiting for the queue
 void rt_gpu_display(RtDisplay* d);
 /* Record the GPU's command stream of vblanks [from, from + frames) to a file
  * (with VRAM as it was at the start), and replay such a recording through
- * the rasterizer: microseconds per vblank, the mean of `reps` runs. */
+ * the rasterizer: microseconds per vblank, the mean of `reps` runs. Front to
+ * back, three runs that are not timed come first: what is made of the texture
+ * pages is not in it (README.md). */
 void rt_gpu_record(const char* path, uint32_t from, uint32_t frames);
 uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps);
+/* (the platform's, if it wants to count something else than time: the drawing
+ * that is timed goes on, 1, and stops, 0) */
+void plat_gpu_bench_part(int on);
 void rt_gpu_bench_mode(int skip); /* 1: no span pixels, 2: triangle setup only, 3: no triangles */
 extern uint16_t* g_rt_vram; /* 1024 x 512, allocated by rt_boot */
 

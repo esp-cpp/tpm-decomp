@@ -438,6 +438,7 @@ void hw_vsync_poll(void) {
         uint64_t step = next_vblank - g_now;
         if (step > 1536) step = 1536; /* a poll's worth, as the loop had */
         g_now += step;
+        if (g_now >= next_vblank) rt_keep_time(); /* (not before the wall clock is there) */
         hw_update();
     }
     rt_check_irq();

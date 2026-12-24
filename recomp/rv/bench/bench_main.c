@@ -71,7 +71,7 @@ extern int g_rv_trials, g_rv_nonly;
 extern uint32_t g_rv_only[1200], g_rv_late;
 extern void rv_check_report(void), rv_check_set(const char* s), rv_check_sets(const char* name), rv_check_ignore(const char* s), rv_check_replay(const char* name);
 extern int g_rv_dump, g_rv_keep;
-static int replay;
+static int kept; /* --kept FILE...: the calls check.sh has kept (KEEP), again (replay.sh) */
 #else
 #define rv_trial_end(why) ((void)0)
 volatile int g_rv_trial, g_rv_guard; /* (crt0.S) */
@@ -475,8 +475,8 @@ int main(void) {
         else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
         else if (!strcmp(a[i], "--dump")) g_rv_dump = 1;
         else if (!strcmp(a[i], "--keep")) g_rv_keep = atoi(a[++i]);
-        else if (!strcmp(a[i], "--replay")) replay = 1;
-        else if (replay) rv_check_replay(a[i]);
+        else if (!strcmp(a[i], "--kept")) kept = 1;
+        else if (kept) rv_check_replay(a[i]);
         else if (!strcmp(a[i], "--late")) g_rv_late = strtoul(a[++i], NULL, 10);
         else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
@@ -510,7 +510,7 @@ int main(void) {
         }
     }
 #ifdef RV_CHECK
-    if (replay) return 0;
+    if (kept) return 0;
 #endif
     f = fopen(a[0], "rb");
     if (!f) { printf("no %s\n", a[0]); return 1; }

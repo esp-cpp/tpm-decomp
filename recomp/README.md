@@ -70,13 +70,18 @@ what the desktop runs.
   come after them, in the list's order, on what was not covered at their turn.
   The picture is the same to the last bit, for less than half of the
   instructions (48 recordings of play from all levels: 9.6 million a frame
-  become 4.2). The order stays the list's where it has to: a primitive that
+  become 3.7). The order stays the list's where it has to: a primitive that
   reads the area it draws to, areas larger than 320 x 256, the mask bit, and
   what comes outside the lists. It also does where fewer than 16 primitives are
   drawn at a time, and in rows whose blended primitives need more memory than is
   set aside for them. It is psyz's `soft_front.inc.c`; `rt_gpu.c`
   collects the primitives. With `RT_FRONT_CHECK` defined every batch of 16 and
   more is drawn both ways and compared (`rv/bench`, `--front`: all its cases).
+  What is made of a texture page once is not in the numbers above, and a
+  replay's warm-up leaves it out, too: its texels unpacked (70 thousand
+  instructions), and for a texture with holes how far each one is from the next
+  texel (0.5 to 0.95 million). In the game that is one page a frame at most,
+  after a level's start, and not in frames of many small batches (a wipe).
   With a helper (`rt_gpu_set_helper(1)`, a task that runs `rt_gpu_helper` on
   the other core, below the game's thread) a list is drawn in bands of 16 rows
   that the worker and the helper take from both ends, so the drawing gets what

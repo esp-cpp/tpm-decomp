@@ -100,7 +100,15 @@ static inline uint32_t gte_pack(int16_t lo, int16_t hi) {
 }
 static inline int rt_gte_lzc(int32_t v) {
     uint32_t u = v < 0 ? ~(uint32_t)v : (uint32_t)v;
-    return u ? __builtin_clz(u) : 32;
+    if (!u) return 32;
+#if defined(__riscv) && !defined(__riscv_zbb) && defined(__riscv_flen)
+    /* (no instruction for it, and the library's is a call: the exponent of a float; the second bit cleared, so that it is
+     * not rounded up to the next power of 2) */
+    union { float f; uint32_t u; } e = {.f = (float)(int32_t)(u & ~(u >> 1))};
+    return 158 - (int)(e.u >> 23);
+#else
+    return __builtin_clz(u);
+#endif
 }
 static inline int16_t gte_sat5(int v) { return (int16_t)(v < 0 ? 0 : v > 0x1F ? 0x1F : v); }
 
@@ -244,10 +252,13 @@ static inline __attribute__((always_inline)) uint32_t rt_gte_project(int32_t x, 
     const uint32_t u = rt_gte_unr[(d - 0x7FC0) >> 7] + 0x101;
     d = (0x2000080u - d * u) >> 8;
     d = (0x0000080u + d * u) >> 8;
-    const int32_t q = (int32_t)(((uint64_t)(h << zeros) * d + 0x8000u) >> 16);
+    /* ((h << zeros) * d + 0x8000) >> 16: the upper half of a product, and the last bit of that rounds */
+    const int32_t q = (int32_t)((uint32_t)((uint64_t)((h << 16) << zeros) * (d << 1) >> 32) + 1) >> 1;
     x = (q * x + g_gte.ofx) >> 16;
     y = (q * y + g_gte.ofy) >> 16;
-    x = x < -0x400 ? -0x400 : x > 0x3FF ? 0x3FF : x;
-    y = y < -0x400 ? -0x400 : y > 0x3FF ? 0x3FF : y;
+    if (__builtin_expect(((uint32_t)(x + 0x400) | (uint32_t)(y + 0x400)) > 0x7FF, 0)) {
+        x = x < -0x400 ? -0x400 : x > 0x3FF ? 0x3FF : x;
+        y = y < -0x400 ? -0x400 : y > 0x3FF ? 0x3FF : y;
+    }
     return (uint32_t)(x & 0xFFFF) | (uint32_t)y << 16;
 }

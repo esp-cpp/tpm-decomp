@@ -931,7 +931,7 @@ static void vblank_marker(uint32_t kind, uint32_t v) {
             fs_dropped = fs_drew = 0;
             /* the next: dropped if the game is three vblanks further on (with two, a frame that took somewhat longer than
              * the others cost another one, though there was time to catch up) */
-            const uint32_t behind = __atomic_load_n(&vbl_queued, __ATOMIC_ACQUIRE) - ++vbl_done;
+            const int32_t behind = (int32_t)(__atomic_load_n(&vbl_queued, __ATOMIC_ACQUIRE) - ++vbl_done);
             fs_skipping = behind >= 3 && fs_run < fs_max;
         }
         plat_display_ready(&d);
@@ -1329,7 +1329,8 @@ static void front_check(Parser* p, int n, uint32_t now) {
     memcpy(g_rt_vram, want, size);
 }
 #endif
-static uint32_t front_lists; /* counts them */
+static uint32_t front_lists; /* counts the batches */
+static uint32_t front_sent;  /* ... and the lists the game sent, but for those after one in many batches */
 /* draws what was collected, and the rasterizer's state is the parser's again */
 static __attribute__((noinline)) void front_flush(Parser* p, int n) {
     const uint32_t now = p->e2 | (p->tpage & 0x1FF) << 20;
@@ -1374,7 +1375,7 @@ static int front_dropped(void) {
  * other: it is not the page of the last one that could. */
 static __attribute__((noinline)) int front_takes(const Parser* p, uint32_t tpage, uint32_t clut, uint32_t other) {
     if (clut_reads(p, tpage, clut & 0x7FFF)) return 0;
-    return !other || (!page_reads(p, tpage) && Draw_FrontPage((int)tpage, front_lists));
+    return !other || (!page_reads(p, tpage) && Draw_FrontPage((int)tpage, front_lists, front_sent));
 }
 /* a word of a list that is not a primitive's, after the n that were collected;
  * how many of these there are then */
@@ -1386,6 +1387,18 @@ static __attribute__((noinline)) int front_word(Parser* p, uint32_t w, int n) {
     }
     gp0_exec(p, w);
     return n;
+}
+/* the last of n primitives cannot be collected: what is before it, then it, in
+ * order */
+static __attribute__((noinline)) void front_own(Parser* p, int n) {
+    const FrontPrim own = front_prim[n - 1];
+    front_flush(p, n - 1);
+    front_prim[0] = own;
+    front_flush(p, 1);
+}
+/* the texture page and palette of a textured polygon */
+static inline uint32_t poly_look(const uint32_t* w, uint32_t c) {
+    return ((c & 0x10 ? w[5] : w[4]) & 0x1FF0000) | w[2] >> 16;
 }
 /* At a Q_LIST, front to back: the primitives are collected (front_prim up to
  * `f`) with the state they were sent with, and everything else done after what
@@ -1420,6 +1433,28 @@ static void list_front(Parser* p) {
                 }
                 at += n;
                 const uint32_t* const we = w + n;
+                const uint32_t only = *w >> 24;
+                if (only - 0x20 < 0x20 && (only & 4) && n == poly_words[only >> 2 & 7] && f != f0 && !inside) {
+                    /* a packet that is one textured polygon, as nearly all are: the same as below, in short */
+                    f->at = at - n;
+                    f->state = state;
+                    f->bands = helper_on ? front_bands((const u32*)w) : ~0u;
+                    f++;
+                    const uint32_t look = poly_look(w, only), last = seen;
+                    if (look != last) {
+                        seen = look;
+                        if (!front_takes(p, look >> 16, look & 0xFFFF, (look ^ last) >> 16)) {
+                            front_own(p, (int)(f - f0));
+                            f = f0;
+                            seen = ~0u;
+                        }
+                    }
+                    if (f != f0 + FRONT_PRIMS) continue;
+                    front_flush(p, (int)FRONT_PRIMS);
+                    f = f0;
+                    seen = ~0u;
+                    continue;
+                }
                 do {
                     const uint32_t c = *w >> 24;
                     uint32_t len = 0;
@@ -1446,17 +1481,12 @@ static void list_front(Parser* p) {
                     f->bands = helper_on ? front_bands((const u32*)w) : ~0u;
                     f++;
                     if ((c & 4) && c - 0x40 >= 0x20) {
-                        const uint32_t page = c >= 0x60 ? p->tpage << 16 : c & 0x10 ? w[5] : w[4];
-                        const uint32_t look = (page & 0x1FF0000) | w[2] >> 16;
+                        const uint32_t look = c < 0x60 ? poly_look(w, c) : (p->tpage << 16 & 0x1FF0000) | w[2] >> 16;
                         if (look != seen) {
                             const uint32_t last = seen;
                             seen = look;
                             if (!front_takes(p, look >> 16, look & 0xFFFF, (look ^ last) >> 16)) {
-                                /* what is before it, then it, in order */
-                                const FrontPrim own = *--f;
-                                front_flush(p, (int)(f - f0));
-                                *f0 = own;
-                                front_flush(p, 1);
+                                front_own(p, (int)(f - f0));
                                 f = f0;
                                 seen = ~0u;
                             }
@@ -1491,6 +1521,11 @@ static void list_draw(Parser* p) {
         Draw_FrontForget(); /* (off: what is written is not followed; on: what was) */
     }
     front_now = front;
+    /* (a list that reads what it draws, a wipe at a level's start, comes in
+     * hundreds of batches, and takes long enough: nothing that can wait then) */
+    static uint32_t before;
+    if (front_lists - before <= 8) front_sent++;
+    before = front_lists;
     if (front) {
         list_front(p);
         return;
@@ -1679,6 +1714,7 @@ static void bench_vram(const uint16_t* was) {
         if (!same) Draw_FrontWritten(x, y, 64, 32);
     }
 }
+__attribute__((weak)) void plat_gpu_bench_part(int on) { (void)on; }
 uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
     if (words < 2 + VRAM_W * VRAM_H / 2 || rec[0] != 0x47504D54u) return 0;
     if (!gpu_alloc()) return 0;
@@ -1690,7 +1726,7 @@ uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
     const int saved = timing_packets;
     timing_packets = 0;
     uint64_t total = 0;
-    for (int k = front_on ? -1 : 0; k < reps; k++) { /* (-1: not timed, for the textures; the game has them) */
+    for (int k = front_on ? -3 : 0; k < reps; k++) { /* (below 0: not timed, for the textures; the game has them) */
         if (k == 0) total = 0;
         bench_vram((const uint16_t*)(rec + 2));
         Draw_Reset();
@@ -1698,11 +1734,14 @@ uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
         memset(p, 0, sizeof *p);
         p->ax1 = VRAM_W - 1;
         p->ay1 = VRAM_H - 1;
+        if (k >= 0) plat_gpu_bench_part(1);
         const uint64_t t0 = plat_time_us();
         for (uint32_t i = 0; i < n; i++) {
             if (e[2 * i] == Q_LIST && e[2 * i + 1] && front_on && !async_on) {
                 const uint64_t t1 = plat_time_us();
+                if (k >= 0) plat_gpu_bench_part(0);
                 i += bench_list(e + 2 * i + 2, n - i - 1);
+                if (k >= 0) plat_gpu_bench_part(1);
                 total -= plat_time_us() - t1;
                 list_draw(p);
             } else if (e[2 * i] == Q_GP0) gp0_exec(p, e[2 * i + 1]);
@@ -1713,6 +1752,7 @@ uint32_t rt_gpu_bench(const uint32_t* rec, uint32_t words, int reps) {
             }
         }
         total += plat_time_us() - t0;
+        if (k >= 0) plat_gpu_bench_part(0);
     }
     timing_packets = saved;
     return vblanks ? (uint32_t)(total / (uint64_t)reps / vblanks) : 0;
@@ -1759,8 +1799,10 @@ void gpu_present(void) {
         uint32_t v = (uint32_t)(d.x & 0x3FF) | ((uint32_t)(d.y & 0x1FF) << 10) |
                      ((uint32_t)(d.w & 0x3FF) << 19) | ((uint32_t)(d.h == 480) << 29) |
                      ((uint32_t)(d.rgb24 & 1) << 30) | ((uint32_t)(d.enabled & 1) << 31);
-        ring_push(Q_VBLANK | ((uint32_t)d.top << 8) | ((uint32_t)d.lines << 20), v);
+        /* (counted first: a worker with nothing to do takes the marker at once, and one that is not counted yet would look
+         * like a game four thousand million vblanks further on: the next frame was dropped) */
         __atomic_store_n(&vbl_queued, vbl_queued + 1, __ATOMIC_RELEASE);
+        ring_push(Q_VBLANK | ((uint32_t)d.top << 8) | ((uint32_t)d.lines << 20), v);
         plat_gpu_kick();
     } else {
         fill_now(&P[0]);

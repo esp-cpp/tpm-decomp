@@ -1,7 +1,8 @@
 # Decompiled functions (src/, NON_MATCHING) that run in place of the translated ones (recomp/rv): address, name, number
 # of arguments, v for no result; "hw" if the function talks to the hardware (rv/bench does not run it twice to compare)
 # (Not here, though they are C: func_8005A510, func_8005A7E4, func_8005B3A0, func_8005FE28 and func_8006031C, which the
-# original calls with values in other registers than C's. Only C calls them, but for func_8006031C.)
+# original calls with values in other registers than C's: only C calls them. Nor func_800840FC and func_80084BD8's, which only
+# their neighbors call, and func_80083F00, which is the runtime's: hle.us.txt.)
 0x80010000 func_80010000 1 v
 0x80010074 func_80010074 1
 0x800100E8 func_800100E8 0 v hw
@@ -823,3 +824,18 @@
 0x8005DEE4 func_8005DEE4 5
 0x8005F838 func_8005F838 1
 0x8005F880 func_8005F880 3
+0x800838E4 func_800838E4 4
+0x800842F8 func_800842F8 0 v
+0x80084368 func_80084368 0 v
+0x800843B8 func_800843B8 4 v
+0x80084448 func_80084448 3 v
+0x800844BC func_800844BC 4
+0x8008470C func_8008470C 3 v
+0x800847F8 func_800847F8 2
+0x800848A4 func_800848A4 1
+0x800848BC func_800848BC 3
+0x800849AC func_800849AC 2 v
+0x80084AD8 func_80084AD8 1
+0x80084ADC func_80084ADC 1
+0x80084AF8 func_80084AF8 2 v
+0x80084B80 func_80084B80 4 v

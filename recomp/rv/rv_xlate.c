@@ -1462,6 +1462,7 @@ static void pass(void) {
         RvSeg* const s = &g_rv_seg[si];
         sg = s;
         int falls = 0, after = 0;
+        uint32_t left_out = 0;
         S.lock = 0;
         reset();
         for (uint32_t pc = s->lo; pc < s->hi && !J.full;) {
@@ -1504,8 +1505,10 @@ static void pass(void) {
                     jal_to(X0, g_rv_hle[h].args < 0 ? U.hle : U.native[(g_rv_hle[h].args > 4) + (g_rv_hle[h].args > 8)]);
                     g_rv_hle[h].orig = (uint32_t)((uint8_t*)J.p - g_rv_lo);
                     s->map[i] = g_rv_hle[h].orig; /* (its own loops'; rv_translate has the thunk there in the end) */
-                    if (!g_rv_hle[h].wrap && !rv_same_function(pc, pc - 4)) /* (not one inside a block of others) */
-                        do pc += 4; while (pc < s->hi && rv_same_function(pc, g_rv_hle[h].addr));
+                    if (!g_rv_hle[h].wrap && (!rv_same_function(pc, pc - 4) || pc == left_out)) { /* (not one inside a block of others) */
+                        do pc += 4; while (pc < s->hi && rv_same_function(pc, g_rv_hle[h].addr) && !(s->fl[(pc - s->lo) >> 2] & F_HLE));
+                        left_out = pc; /* (another one in there: it needs its thunk, too, but not its code) */
+                    }
                 }
                 if (pc != cur) { falls = 0; continue; }
             }

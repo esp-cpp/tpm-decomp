@@ -189,4 +189,9 @@ a second for each file, without the game. Only for C that calls none of the game
 
 The translated original is not the original: where hand-written code keeps something in an address's top byte, or tests
 it, it can be wrong itself (`config/ptr_sites.us.txt`). If the C and it differ and the C looks right, ask a third one: an
-interpreter of the MIPS code at the PlayStation's addresses.
+interpreter of the MIPS code at the PlayStation's addresses. Such an interpreter can make up calls, too: random arguments that
+make sense (a view, a model, points), what it makes of them written as a `keep.bin`, and `replay.sh` compares thousands of
+them in a minute, in every block (draw.c was compared that way).
+
+A build without `RV_CHECK` leaves out the originals of what is C. If something is still needed there (a neighbor that is not
+C), only a game without the check shows it: `pairs.sh`, or `run.sh`, before anything is called done.

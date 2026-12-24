@@ -96,7 +96,7 @@ segments:
     subalign: 4
     bss_size: 0x454BC # 0x80086800 .. 0x800CBCBC
     subsegments:
-      - [0x740E4, asm, gte_asm]
+      - [0x740E4, c, draw]
       - [0x7605C, data, psyq_data]
       - [0x76B0C, data, sbss_image] # gp .. end of the file image: zeros, but in the file
       - { start: 0x77000, type: bss, vram: 0x80086800, name: bss }
