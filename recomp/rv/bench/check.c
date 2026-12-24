@@ -245,6 +245,8 @@ static void rest_back(const Rest* r) {
     g_cpu = r->cpu; g_gte = r->gte; g_rt_rand_seed = r->seed; g_io_writes[0] = g_io_writes[1] = g_rt_rand_page[5] = 0; memset(g_rt_rand_page + 8, 0, 1056);
     g_cpu.budget = 1 << 30; /* (no time passes: no interrupts) */
 }
+/* (the address of a variable of the C's: in a trial, or in a call in place) */
+static int on_c_stack(uint32_t v) { return v - CODE_FN(stack) < sizeof stack || v - (CODE_FN(__builtin_frame_address(0)) - 0x4000) < 0x8000; }
 /* memory now (the original's) against mem[1] (the C's); from: mem[] of before; what: "call 5" */
 static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, uint32_t cv, const uint32_t* c, int from) {
     int d = h->result && v != cv;
@@ -261,9 +263,10 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
         const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
         if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - STACK)) continue;
         if (mem[1][k] - CODE_FN(g_rv_kept) < 256) continue; /* (the address of a KEPT variable; the original's is on the stack) */
-        /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC..: only said) */
+        /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC.., and the address of
+         * a variable of the caller's: only said) */
         if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24 ||
-                                  (now - RT_PTR(sp - STACK) < STACK && mem[1][k] - RT_PTR(sp - STACK) < STACK))) { registers[h - g_rv_hle]++; continue; }
+                                  (now - RT_PTR(sp - STACK) < STACK && (mem[1][k] - RT_PTR(sp - STACK) < STACK || on_c_stack(mem[1][k]))))) { registers[h - g_rv_hle]++; continue; }
         d++;
         LOG("CHECK %08X, %s: at %08X %08X, the C's %08X (before %08X)", (unsigned)h->addr, what,
                (unsigned)(k < RAM_SIZE / 4 ? 0x80000000u + 4 * k : 0x1F800000u + 4 * k - RAM_SIZE), (unsigned)now, (unsigned)mem[1][k], (unsigned)mem[from][k]);
@@ -273,11 +276,14 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
 
 static int gte_differs(const RvHle* h, const char* what, const RtGte* o, const RtGte* c) { /* (its registers) */
     if (!memcmp(o, c, sizeof *o)) return 0;
+    char more[256] = "";
+    uint32_t first = 0, n = 0;
     for (uint32_t k = 0; k < sizeof *o / 4; k++)
         if (((const uint32_t*)o)[k] != ((const uint32_t*)c)[k]) {
-            LOG("CHECK %08X, %s: the GTE's word %u: %08X, the C's %08X", (unsigned)h->addr, what, (unsigned)k, (unsigned)((const uint32_t*)o)[k], (unsigned)((const uint32_t*)c)[k]);
-            break;
+            if (!n++) first = k;
+            else if (n < 40) snprintf(more + strlen(more), sizeof more - strlen(more), " %u", (unsigned)k);
         }
+    LOG("CHECK %08X, %s: the GTE's word %u%s%s: %08X, the C's %08X", (unsigned)h->addr, what, (unsigned)first, n > 1 ? ", and" : "", more, (unsigned)((const uint32_t*)o)[first], (unsigned)((const uint32_t*)c)[first]);
     return 1;
 }
 
@@ -528,20 +534,21 @@ static void disturb(const Trace* t) {
         if (!touched) *(uint32_t*)a = rnd(3) ? rnd(0) : rnd(0x10000);
     }
 }
-/* --set 80086354.w=80086414: what a variable is in the trials (an address of RAM becomes the host's) */
-static struct { uint32_t a, v; char size; } sets[32];
+/* --set 80086354.w=80086414: what a variable is in the trials (an address of RAM becomes the host's); 3.w=5: the fourth argument */
+static struct { uint32_t a, v; char size; } sets[400];
 static int nsets, plain; /* (the call as it is: without them) */
 void rv_check_set(const char* s) {
     unsigned a, v;
     char size;
-    if (nsets < 32 && sscanf(s, "%x.%c=%x", &a, &size, &v) == 3) { sets[nsets].a = a; sets[nsets].size = size; sets[nsets++].v = rv_host(v); }
+    if (nsets < 400 && sscanf(s, "%x.%c=%x", &a, &size, &v) == 3) { sets[nsets].a = a; sets[nsets].size = size; sets[nsets++].v = rv_host(v); }
 }
 static void start(const Input* e, const Rest* r) {
     give(0);
     rest_back(r);
-    for (int k = 0; k < nsets && !plain; k++) put(rv_host(sets[k].a), sets[k].v, sets[k].size == 'w' ? 4 : sets[k].size == 'h' ? 2 : 1);
+    for (int k = 0; k < nsets && !plain; k++) if (sets[k].a >= 16) put(rv_host(sets[k].a), sets[k].v, sets[k].size == 'w' ? 4 : sets[k].size == 'h' ? 2 : 1);
     for (int k = 0; k < 4; k++) g_cpu.r[4 + k] = e->r[k];
     for (int k = 0; k < e->n; k++) put(e->m[k].a, e->m[k].v, e->m[k].size);
+    for (int k = 0; k < nsets && !plain; k++) if (sets[k].a < 16) *arg((int)sets[k].a) = sets[k].v;
     strcpy(changed, e->text);
 }
 static int traced(int i, Input* e, const Rest* r) { /* 0: the original is all right with it */

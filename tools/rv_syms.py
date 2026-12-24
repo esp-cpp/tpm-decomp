@@ -52,7 +52,7 @@ def main():
         for u in uses.get(sec, ()):
             if u.startswith(".L") or u in done or u in ("*ABS*",):
                 continue
-            if "." in u or (u in defined and u in native): # (a section; a part of a function GCC made)
+            if "." in u or u in defined: # (a section; a part of a function GCC made; C that is not in native.us.txt)
                 want.add(u)
             else:
                 need.add(u)

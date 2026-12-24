@@ -74,6 +74,8 @@ Pointers are the host's addresses, and work in C as they are. What needs care
   `func_80015524` does the same with `$t2`, which many functions change: `LEFT` (`include/text.h`). An address left in it
   is `LEFT_ADDRESS`, a negative number: the translated original has a positive one there, so a picture drawn right
   after differs by a column in each call, and the C is right.
+- A function that hand-written code calls with a branch or a jump may have to keep every register (func_80052070, which
+  stays as it is): C does not, and no check sees it. `show.py --who` lists such callers.
 - A test of an address's top bit (an address or a number?): ask for bit 30
   there (`RT`'s are at 0x4A000000), and say so.
 
@@ -120,7 +122,9 @@ structure copied from the original's stack; what a register happened to have
 when it is read without having been set (but look who sets it: if it is the same
 each time, the game counts on it: `include/text.h`); two arguments of a `synthetic
 call` that overlap; a null or a garbage string in the host's string functions, or one longer than its buffer on the
-stack; a voice's volume read from the SPU, which the first run has silenced. Everything else is one until explained.
+stack; a voice's volume read from the SPU, which the first run has silenced; the fourth halfword of a place (`SVec.pad`), which the original copies from its stack; the GTE's input
+registers after func_800844BC, func_800843B8 and func_8005D9AC, which load on behind their arrays; a trial that has
+changed the original's own constants or jump tables (the C has its own). Everything else is one until explained.
 `CFL=-DRV_SELF check.sh ...` compares the original with itself: what differs then
 is the bench's (the hardware's state is not put back between the two runs). `the C meets an address of nothing (X at Y of the program)`:
 `riscv32-esp-elf-addr2line -fe build/rv-bench/check.elf Y` is the line of C.
@@ -147,6 +151,9 @@ not each of them is the same, as C takes other time).
 
 `pairs.sh` plays all cases with two builds and compares pictures and sound. With `-DRV_SCRAMBLE` in one of them there is
 nonsense in `$s0` to `$s7` whenever C calls something: a difference is a function that uses one without having set it.
+
+`N=1000000 TRIALS=0` compares every call, for functions that run once a frame. `names.sh` has to run by hand after a
+change of `config/unset_regs.us.txt`. A folder of the bench's that has a `card.mcd` from an earlier run plays another game.
 
 What the game never turns on, or a trial's garbage never reaches, can be set:
 `SET="8007788C.w=1 80086354.w=80086414" check.sh func_80010C80` puts these

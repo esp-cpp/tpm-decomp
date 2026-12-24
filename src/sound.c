@@ -43,38 +43,68 @@ void func_8002D470(s32 list) {
 }
 #endif
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002D4B4);
+#else
+/* What has become of the level's blocks, in saved games (hand-written: func_80054D44 packs it, how far; func_80054E7C) */
+u8* func_80054D44(void* to);
+void func_80054E7C(void* from);
+struct Task;
+s32 func_80051DA4(struct Task* task, s32 size, s32 version);
+s32 func_80051E0C(void* data, s32 size);
+s32 func_80051E84(void* to, s32 size);
+#define BLOCKS_VERSION 0x100
+s32 func_8002D4B4(struct Task* task) {
+    u32 packed[128];
+    s16 size = func_80054D44(packed) - (u8*)packed;
+    func_80051DA4(task, size, BLOCKS_VERSION);
+    func_80051E0C(&size, sizeof(size));
+    func_80051E0C(packed, size);
+    return 0;
+}
+#endif
 
+#ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002D524);
+#else
+s32 func_8002D524(s32 version) {
+    u32 packed[128];
+    s16 size;
+    if (version != BLOCKS_VERSION) {
+        return 1;
+    }
+    if (func_80051E84(&size, sizeof(size)) != sizeof(size)) {
+        return 1;
+    }
+    if (func_80051E84(packed, size) != size) {
+        return 1;
+    }
+    func_80054E7C(packed);
+    return 0;
+}
+#endif
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002D58C);
 #else
-/* What a point stands on or is behind: the level's faces near it, the nearest is kept. */
-typedef struct {
-    /* 0x00 */ s32 unk0[6];
-    /* 0x18 */ s32 distance; /* (negative: behind the face) */
-    /* 0x1C */ s32 size;     /* that without its sign */
-    /* 0x20 */ s32 behind, nearest;
-} FaceHit;
-#define FAR_AWAY 0x7FFFFFFF
+/* What a point stands on or is near: the level's faces near it, the nearest is kept. */
 void func_8005FE28(SVec* at, s32 unused, s32 kind); /* the faces of a part of the level, */
 void* func_8005F880(s32 a, s32 b, s32 c);           /* one after the other */
 void func_80057398(void* face, FaceHit* hit);
 s32 func_8002D748(void* face, SVec* at);
 void func_8002D58C(SVec* at, FaceHit* hit) {
     void* face;
-    hit->unk0[0] = 0;
+    hit->face = 0;
     hit->distance = FAR_AWAY;
     hit->size = FAR_AWAY;
     hit->nearest = FAR_AWAY;
-    hit->behind = FAR_AWAY;
+    hit->below = FAR_AWAY;
     func_8005FE28(at, 0, 0);
     while ((face = func_8005F880(9, 0, 0)) != NULL) {
         s32 d = func_8002D748(face, at);
         s32 size = ABS(d);
-        if (d < 0 && size < ABS(hit->behind)) {
-            hit->behind = d;
+        if (d < 0 && size < ABS(hit->below)) {
+            hit->below = d;
         }
         if (size < ABS(hit->nearest) && d < 0x100) {
             hit->nearest = d;

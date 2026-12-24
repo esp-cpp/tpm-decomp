@@ -2,6 +2,7 @@
 #include "file.h"
 #include "snd.h"
 #include "game.h"
+#include "draw.h"
 
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/effects", func_8001F9CC);
@@ -27,13 +28,6 @@ void* func_8001F9CC(s32 unused, const char* name) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/effects", func_8001FA84);
 #else
-/* Packets that are linked already, to go into the list at one depth: func_8004E968 */
-typedef struct {
-    /* 0x0 */ u32* first; /* 0: none */
-    /* 0x4 */ u32* last;
-    /* 0x8 */ s32 cue; /* (the GTE's, by its depth; explosions: how far they are; nobody reads it) */
-    /* 0xC */ s32 depth;
-} PacketList; /* size = 0x10 */
 /* Sparks: up to sixteen bursts at a time, of 32 lists of sparks they share. */
 typedef struct {
     /* 0x0 */ s16 x, y;   /* on the screen, from the burst's place (<< 7) */
@@ -483,16 +477,6 @@ extern struct {
     s32 depth;
 } D_800B5248;
 extern s16 D_8007B03C[512]; /* sines: a turn */
-/* pictures the billboards are of, each some frames in rows and columns */
-typedef struct {
-    /* 0x00 */ u16 u, v, width, height;
-    /* 0x08 */ u16 clutX, clutY;
-    /* 0x0C */ u16 colors;        /* (as in a tpage) */
-    /* 0x0E */ u16 blend;         /* 0: none, or the tpage's and 1 */
-    /* 0x10 */ u16 rows, columns; /* 0: one */
-    /* 0x14 */ s32 first;         /* the first of its frames in D_800B62C0 */
-} Picture; /* size = 0x18 */
-extern Picture D_80078FEC[16];
 /* all of them away; the sources forget theirs in func_80020768 */
 void func_800206EC(void) {
     s32 i;

@@ -1644,7 +1644,7 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
         g_rv_ngate = 0;
         memcpy(HMP, HM0, sizeof HMP);
         HMP[29] = -1;
-        if (g_rv_interp_range[1]) gate_to(RV_RG1_LO); /* (interpreted calls ask for none) */
+        gate_to(RV_RG1_LO); /* (interpreted calls and C's ask for none) */
         labels();
         lv_mem = calloc(words, 4);
         if (lv_mem) {
@@ -1675,6 +1675,8 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
             g_rv_rg1[(pc - RV_RG1_LO) >> 2] = *q;
             *q = 0;
         }
+        /* from C: through its gate */
+        for (int i = 0; i < g_rv_ngate; i++) seg_of(g_rv_gate[i].addr)->map[(g_rv_gate[i].addr - seg_of(g_rv_gate[i].addr)->lo) >> 2] = g_rv_gate[i].at;
         for (unsigned h = 0; h < g_rv_nhle; h++) {
             const RvSeg* s = seg_of(g_rv_hle[h].addr);
             if (s) s->map[(g_rv_hle[h].addr - s->lo) >> 2] = g_rv_hle[h].thunk;

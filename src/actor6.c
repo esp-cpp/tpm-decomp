@@ -2,6 +2,7 @@
 #include "file.h"
 #include "snd.h"
 #include "game.h"
+#include "actor.h"
 
 INCLUDE_ASM("asm/us/nonmatchings/actor6", func_8004833C);
 
@@ -107,8 +108,8 @@ INCLUDE_ASM("asm/us/nonmatchings/actor6", func_8004C124);
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/actor6", func_8004C144);
 #else
-extern struct Hero D_800B8448;
-struct Hero* func_8004C144(void) {
+extern Hero D_800B8448;
+Hero* func_8004C144(void) {
     return &D_800B8448;
 }
 #endif
