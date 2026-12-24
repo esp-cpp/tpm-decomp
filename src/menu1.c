@@ -694,7 +694,6 @@ void func_8001A7AC(s32 x, s32 y, s32 percent); /* | 0x8000: off */
 /* a volume (0..256) as a bar in a box */
 void func_80017154(s32 x, s32 y, u32 volume, s32 on) {
     func_8001A7AC(x, y - 12, volume * 99 >> 8 | (on ? 0 : 0x8000));
-    LEFT(25 * 4); /* (func_8001527C: a color's place) */
     func_80016E14(1, x - 4, y - 16, 107, 18, 20);
 }
 #endif
