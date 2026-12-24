@@ -108,7 +108,17 @@ static void timer(uint32_t ticks) { /* (100 instructions each) */
     __asm__ volatile("csrw mie, %0" : : "r"(0x80));
 }
 #define LOG(...) do { if (!quiet) RT_LOG(__VA_ARGS__); } while (0)
-typedef uint32_t (*Fn)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+/* The C with twelve arguments, and the game's $s0 to $s7 where the translator has them (rv_xlate.c's HM0): what it calls
+ * may read one that nobody has set, like func_80057738 its $s4 (4, the main loop's) */
+uint32_t rv_call_c(void* fn, const uint32_t* args, const uint32_t* s);
+#define EACH(X) X(s2, 0) X(s3, 4) X(s4, 8) X(s5, 12) X(s6, 16) X(s7, 20) X(s8, 24) X(s9, 28)
+#define KEEP_(r, o) " sw " #r ", 16+" #o "(sp)\n"
+#define TAKE_(r, o) " lw " #r ", " #o "(a2)\n"
+#define BACK_(r, o) " lw " #r ", 16+" #o "(sp)\n"
+#define PUSH_(o) " lw t0, 32+" #o "(t2)\n sw t0, " #o "(sp)\n"
+__asm__(".text\nrv_call_c:\n addi sp, sp, -64\n sw ra, 60(sp)\n" EACH(KEEP_) EACH(TAKE_) " mv t1, a0\n mv t2, a1\n" PUSH_(0) PUSH_(4) PUSH_(8) PUSH_(12)
+        " lw a0, 0(t2)\n lw a1, 4(t2)\n lw a2, 8(t2)\n lw a3, 12(t2)\n lw a4, 16(t2)\n lw a5, 20(t2)\n lw a6, 24(t2)\n lw a7, 28(t2)\n jalr t1\n"
+        EACH(BACK_) " lw ra, 60(sp)\n addi sp, sp, 64\n ret\n");
 static uint32_t run_c(const RvHle* h) {
 #ifdef RV_SELF /* (how much two runs of the original differ: what is no mistake) */
     g_rv_enter(g_rv_lo + h->orig);
@@ -118,7 +128,7 @@ static uint32_t run_c(const RvHle* h) {
     leftOver = (int32_t)g_cpu.r[10]; /* (include/text.h: what the original finds in t2) */
     uint32_t a[12];
     for (int k = 0; k < 12; k++) a[k] = k >= h->args ? 0xBAD00000u + (uint32_t)k : k < 4 ? g_cpu.r[4 + k] : LW(g_cpu.r[29] + 4 * k); /* (as many as native.us.txt says) */
-    return ((Fn)h->fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+    return rv_call_c((void*)h->fn, a, &g_cpu.r[16]);
 }
 static const RvHle* what_h;
 static int what_c;
@@ -222,9 +232,19 @@ static uint32_t differs(const void* a, const void* b, uint32_t bytes) { /* where
 }
 static void take(int m) { copy(mem[m], g_ram, RAM_SIZE); memcpy(mem[m] + RAM_SIZE / 4, g_scratch, SCRATCH_SIZE); }
 static void give(int m) { copy(g_ram, mem[m], RAM_SIZE); memcpy(g_scratch, mem[m] + RAM_SIZE / 4, SCRATCH_SIZE); }
-typedef struct { Cpu cpu; RtGte gte; uint32_t seed; } Rest;
-static Rest rest(void) { return (Rest){g_cpu, g_gte, g_rt_rand_seed}; }
-static void rest_back(const Rest* r) { g_cpu = r->cpu; g_gte = r->gte; g_rt_rand_seed = r->seed; g_io_writes[0] = g_io_writes[1] = g_rt_rand_page[5] = 0; memset(g_rt_rand_page + 8, 0, 1056); g_cpu.budget = 1 << 30; } /* (no time passes: no interrupts) */
+/* (xsp and tmp: the call can come from an interrupt while the renderer runs, which has its $sp and where it returns to there) */
+typedef struct { Cpu cpu; RtGte gte; uint32_t xsp, tmp[4], seed; } Rest;
+static Rest rest(void) {
+    Rest r = {.cpu = g_cpu, .gte = g_gte, .xsp = g_rv_page.z.xsp, .seed = g_rt_rand_seed};
+    memcpy(r.tmp, g_rv_page.z.tmp, sizeof r.tmp);
+    return r;
+}
+static void rest_back(const Rest* r) {
+    memcpy(g_rv_page.z.tmp, r->tmp, sizeof r->tmp);
+    g_rv_page.z.xsp = r->xsp;
+    g_cpu = r->cpu; g_gte = r->gte; g_rt_rand_seed = r->seed; g_io_writes[0] = g_io_writes[1] = g_rt_rand_page[5] = 0; memset(g_rt_rand_page + 8, 0, 1056);
+    g_cpu.budget = 1 << 30; /* (no time passes: no interrupts) */
+}
 /* memory now (the original's) against mem[1] (the C's); from: mem[] of before; what: "call 5" */
 static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, uint32_t cv, const uint32_t* c, int from) {
     int d = h->result && v != cv;
@@ -242,7 +262,8 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
         if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - STACK)) continue;
         if (mem[1][k] - CODE_FN(g_rv_kept) < 256) continue; /* (the address of a KEPT variable; the original's is on the stack) */
         /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC..: only said) */
-        if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24)) { registers[h - g_rv_hle]++; continue; }
+        if (k >= RAM_SIZE / 4 && (now - CODE_FN(g_rv_lo) < RV_CODE_BYTES || mem[1][k] - CODE_FN(g_rv_lo) < RV_CODE_BYTES || (4 * k - RAM_SIZE) - 0x1FC < 0x24 ||
+                                  (now - RT_PTR(sp - STACK) < STACK && mem[1][k] - RT_PTR(sp - STACK) < STACK))) { registers[h - g_rv_hle]++; continue; }
         d++;
         LOG("CHECK %08X, %s: at %08X %08X, the C's %08X (before %08X)", (unsigned)h->addr, what,
                (unsigned)(k < RAM_SIZE / 4 ? 0x80000000u + 4 * k : 0x1F800000u + 4 * k - RAM_SIZE), (unsigned)now, (unsigned)mem[1][k], (unsigned)mem[from][k]);
@@ -320,7 +341,7 @@ static void trace_op(uint32_t pc) {
         if (op >= 40) {
             marked(tr->seen[0], at & ~3u);
             if (!marked(tr->seen[1], at) && tr->ns < 160) { tr->s[tr->ns].a = at; tr->s[tr->ns++].size = (uint8_t)size; }
-        } else if (!marked(tr->seen[0], at & ~3u) && tr->nr < 240) {
+        } else if (at >= 0x10000 && !marked(tr->seen[0], at & ~3u) && tr->nr < 240) { /* (through null: nothing to change there) */
             tr->r[tr->nr].a = at;
             tr->r[tr->nr].v = size == 4 ? LW(at) : size == 2 ? LHU(at) : LBU(at);
             tr->r[tr->nr++].size = (uint8_t)size;
