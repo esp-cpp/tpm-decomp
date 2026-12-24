@@ -80,8 +80,9 @@ extern uint32_t g_rv_count[2][1 << 19];
 /* The game's pointers are the host's: guest RAM is at RT_PTR(0) (recomp_rt.h), the scratchpad at g_scratch. What the
  * executable has as constants becomes one when it is translated: a LUI of RAM or of the scratchpad (rv_host), and the
  * words of its data (rv_relocate). Not the bare LUI 0x8000 (the sign bit: the compiler's check of divisions, flags)
- * and the library's 0x1F80 (its registers). */
-#define RV_RAW_LUI(pc, w) (W_IMM(w) == -0x8000 || (((w) & 0xFFFF) == 0x1F80 && (pc) >= 0x80060000u && (pc) < 0x80080000u))
+ * and the library's 0x1F80 (its registers). 0x8005AA24: func_8005A7E4 has it in the place of an address, as a number that is
+ * greater than 0, which an address of RAM is not (0x8005AA10 in config/ptr_sites.us.txt). */
+#define RV_RAW_LUI(pc, w) (W_IMM(w) == -0x8000 || (((w) & 0xFFFF) == 0x1F80 && (((pc) >= 0x80060000u && (pc) < 0x80080000u) || (pc) == 0x8005AA24u)))
 static inline uint32_t rv_host(uint32_t v) {
     if (v - 0x80000000u <= RAM_SIZE) return RT_PTR(0) + (v - 0x80000000u); /* (the end too: loops', the first $sp) */
     if (v - 0x1F800000u <= SCRATCH_SIZE) return (uint32_t)(uintptr_t)g_scratch + (v - 0x1F800000u);

@@ -105,6 +105,7 @@
 0x800515D8 pointer
 0x80052D94 pointer
 0x80052DA4 pointer
+0x80052E30 tag rt
 0x80052F04 marked
 0x80052F08 marked
 0x80052F0C marked
@@ -116,6 +117,8 @@
 0x800532AC sign
 0x80053324 marked
 0x80053328 marked
+0x8005339C pointer
+0x800533A4 sign
 0x800533C0 marked
 0x800533D4 sign
 0x800533E4 marked
@@ -161,6 +164,7 @@
 0x80056D94 pointer
 0x80056DAC link
 0x800590C8 pointer
+0x8005AA10 sign
 0x8005AA1C pointer
 0x8005B834 tag rt
 0x8005B874 tag rt
