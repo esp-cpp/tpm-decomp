@@ -69,7 +69,9 @@ static void io_log(char k, uint32_t a, uint32_t v, int size) {
 #ifdef RV_CHECK
 extern int g_rv_trials, g_rv_nonly;
 extern uint32_t g_rv_only[1200], g_rv_late;
-extern void rv_check_report(void), rv_check_set(const char* s), rv_check_sets(const char* name), rv_check_ignore(uint32_t a);
+extern void rv_check_report(void), rv_check_set(const char* s), rv_check_sets(const char* name), rv_check_ignore(const char* s), rv_check_replay(const char* name);
+extern int g_rv_dump, g_rv_keep;
+static int replay;
 #else
 #define rv_trial_end(why) ((void)0)
 volatile int g_rv_trial, g_rv_guard; /* (crt0.S) */
@@ -371,6 +373,7 @@ void plat_display_ready(const RtDisplay* d) {
 /* (rv.code, rv.map: the code and where each label's is, for dis.py) */
 void plat_code_sync(void* code, uint32_t bytes) {
     __asm__ volatile("fence.i");
+    if (code != g_rv_lo) return; /* (rv_stamp's words in the game's RAM) */
     FILE* f = fopen("rv.code", "wb");
     if (f) { fwrite(code, 1, bytes, f); fclose(f); }
     f = fopen("rv.map", "w");
@@ -468,8 +471,12 @@ int main(void) {
 #ifdef RV_CHECK
         else if (!strcmp(a[i], "--set")) rv_check_set(a[++i]);
         else if (!strcmp(a[i], "--sets")) rv_check_sets(a[++i]);
-        else if (!strcmp(a[i], "--ignore")) rv_check_ignore(strtoul(a[++i], NULL, 16));
+        else if (!strcmp(a[i], "--ignore")) rv_check_ignore(a[++i]);
         else if (!strcmp(a[i], "--trials")) g_rv_trials = atoi(a[++i]);
+        else if (!strcmp(a[i], "--dump")) g_rv_dump = 1;
+        else if (!strcmp(a[i], "--keep")) g_rv_keep = atoi(a[++i]);
+        else if (!strcmp(a[i], "--replay")) replay = 1;
+        else if (replay) rv_check_replay(a[i]);
         else if (!strcmp(a[i], "--late")) g_rv_late = strtoul(a[++i], NULL, 10);
         else if (!strcmp(a[i], "--only")) { if (g_rv_nonly < 1200) g_rv_only[g_rv_nonly++] = strtoul(a[++i], NULL, 16); }
 #endif
@@ -502,6 +509,9 @@ int main(void) {
             }
         }
     }
+#ifdef RV_CHECK
+    if (replay) return 0;
+#endif
     f = fopen(a[0], "rb");
     if (!f) { printf("no %s\n", a[0]); return 1; }
     fseek(f, 0, SEEK_END);

@@ -481,10 +481,10 @@ static const uint8_t* gate_to(uint32_t t) {
 static const uint8_t* target(uint32_t t, uint32_t pc) {
     const RvSeg* s = seg_of(t);
     if (!s || (s->fl[(t - s->lo) >> 2] & F_DATA)) return (uint8_t*)U.bad;
-    if (rv_region(t) != rv_region(pc)) return rv_region(t) ? gate_to(t) : (uint8_t*)U.bad;
     if ((s->fl[(t - s->lo) >> 2] & F_HLE) && !rv_same_function(t, pc))
         for (unsigned i = 0; i < g_rv_nhle; i++)
             if (g_rv_hle[i].addr == t) return g_rv_lo + g_rv_hle[i].thunk;
+    if (rv_region(t) != rv_region(pc)) return rv_region(t) ? gate_to(t) : (uint8_t*)U.bad;
     return g_rv_lo + s->map[(t - s->lo) >> 2];
 }
 static int32_t estimate(uint32_t t) {
@@ -1689,6 +1689,8 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
         for (unsigned h = 0; h < g_rv_nhle; h++) {
             const RvSeg* s = seg_of(g_rv_hle[h].addr);
             if (s) s->map[(g_rv_hle[h].addr - s->lo) >> 2] = g_rv_hle[h].thunk;
+            if (rv_region(g_rv_hle[h].addr)) /* (the original of a replaced one: from outside, too) */
+                for (int i = 0; i < g_rv_ngate; i++) if (g_rv_gate[i].addr == g_rv_hle[h].addr) g_rv_hle[h].orig = g_rv_gate[i].at;
         }
         const uint32_t used = (uint32_t)((uint8_t*)J.p - g_rv_lo);
         plat_code_sync(g_rv_lo, used);

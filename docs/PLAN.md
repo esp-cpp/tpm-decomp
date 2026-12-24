@@ -88,11 +88,16 @@ Next for the recompiled game:
       memory as it is (2026-12-23)
 - [x] decompiled C in place of translated functions (`recomp/native.us.txt`),
       each checked against the one it replaces, call by call
-      (`recomp/rv/bench`, `RV_CHECK`): 767 so far, of 860
+      (`recomp/rv/bench`, `RV_CHECK`), and read a second time: all of the
+      functions of the first `.text` up to `0x8006044C`, the
+      hand-written ones too (2026-12-24). Still translated: the second
+      `.text` (`asm/us/gte_asm.s`, 19 hand-written functions), the PSY-Q
+      libraries, `__start`
 - [x] function pointers for C (2026-12-23)
-- [ ] the rest, by what they are for: sound, music, animation, effects, input,
-      loading, the memory card, the menus, the main loop, the levels, shots, bodies, the camera, the player and the enemies are done: all that was C; the GTE's and the renderer's
-      hand-written code last
+- [ ] a build without the executable's code: the game's data from the disc,
+      and the libraries' functions that are left by psyz's
+- [ ] matching C: what is there does the same, but GCC 2.8.1 does not make
+      the same instructions of it (`NON_MATCHING`)
 - [x] MDEC (movies) and XA-ADPCM (the movies' audio; in-game speech and
       music come through ordinary reads): the movies play natively
       (`recomp/runtime/rt_movie.c`)

@@ -88,7 +88,7 @@ s32 func_8002D524(s32 version) {
 INCLUDE_ASM("asm/us/nonmatchings/sound", func_8002D58C);
 #else
 /* What a point stands on or is near: the level's faces near it, the nearest is kept. */
-void func_8005FE28(SVec* at, s32 unused, s32 kind); /* the faces of a part of the level, */
+void func_8005FE28(SVec* at, s32 radius, s32 how, SVec* to, s32 margin); /* the faces of a part of the level, */
 void* func_8005F880(s32 a, s32 b, s32 c);           /* one after the other */
 void func_80057398(void* face, FaceHit* hit);
 s32 func_8002D748(void* face, SVec* at);
@@ -99,7 +99,7 @@ void func_8002D58C(SVec* at, FaceHit* hit) {
     hit->size = FAR_AWAY;
     hit->nearest = FAR_AWAY;
     hit->below = FAR_AWAY;
-    func_8005FE28(at, 0, 0);
+    func_8005FE28(at, 0, 0, NULL, 0);
     while ((face = func_8005F880(9, 0, 0)) != NULL) {
         s32 d = func_8002D748(face, at);
         s32 size = ABS(d);

@@ -124,6 +124,16 @@ uint32_t rv_call_c(void* fn, const uint32_t* args, const uint32_t* s);
 __asm__(".text\nrv_call_c:\n addi sp, sp, -64\n sw ra, 60(sp)\n" EACH(KEEP_) EACH(TAKE_) " mv t1, a0\n mv t2, a1\n" PUSH_(0) PUSH_(4) PUSH_(8) PUSH_(12)
         " lw a0, 0(t2)\n lw a1, 4(t2)\n lw a2, 8(t2)\n lw a3, 12(t2)\n lw a4, 16(t2)\n lw a5, 20(t2)\n lw a6, 24(t2)\n lw a7, 28(t2)\n jalr t1\n"
         EACH(BACK_) " lw ra, 60(sp)\n addi sp, sp, 64\n ret\n");
+/* CFL="-DRV_SPEED -URV_COUNT" check.sh: how many instructions a call takes, the original and the C (QEMU's -icount). What
+ * leads in and out of both is in it, some 60 and 40: func_8005DA3C, which is one load, says how many */
+#ifdef RV_SPEED
+static uint64_t spent[MOST][2];
+static uint32_t instret(void) { uint32_t v; __asm__ volatile("csrr %0, minstret" : "=r"(v)); return v; }
+#define TIMED(H, WHICH, CALL) do { const uint32_t t_ = instret(); CALL; spent[(H) - g_rv_hle][WHICH] += instret() - t_; } while (0)
+#else
+static uint64_t spent[MOST][2];
+#define TIMED(H, WHICH, CALL) CALL
+#endif
 static uint32_t run_c(const RvHle* h) {
 #ifdef RV_SELF /* (how much two runs of the original differ: what is no mistake) */
     g_rv_enter(g_rv_lo + h->orig);
@@ -133,7 +143,12 @@ static uint32_t run_c(const RvHle* h) {
     leftOver = (int32_t)g_cpu.r[10]; /* (include/text.h: what the original finds in t2) */
     uint32_t a[12];
     for (int k = 0; k < 12; k++) a[k] = k >= h->args ? 0xBAD00000u + (uint32_t)k : k < 4 ? g_cpu.r[4 + k] : LW(g_cpu.r[29] + 4 * k); /* (as many as native.us.txt says) */
-    return rv_call_c((void*)h->fn, a, &g_cpu.r[16]);
+    uint32_t v;
+#ifdef RV_SPEED
+    if (!g_rv_trial) { TIMED(h, 1, v = rv_call_c((void*)h->fn, a, &g_cpu.r[16])); return v; }
+#endif
+    v = rv_call_c((void*)h->fn, a, &g_cpu.r[16]);
+    return v;
 }
 static const RvHle* what_h;
 static int what_c;
@@ -253,10 +268,23 @@ static void rest_back(const Rest* r) {
 /* (the address of a variable of the C's: in a trial, or in a call in place) */
 static int on_c_stack(uint32_t v) { return v - CODE_FN(stack) < sizeof stack || v - (CODE_FN(__builtin_frame_address(0)) - 0x4000) < 0x8000; }
 /* memory now (the original's) against mem[1] (the C's); from: mem[] of before; what: "call 5" */
-/* --ignore 800B7810: a word that is not compared (known to be garbage: what an original function leaves of its stack) */
-static uint32_t ignored[40];
+/* --ignore 800B7810: a word that is not compared (known to be garbage: what an original function leaves of its stack), of the
+ * scratchpad, too (1F800270); 1F800000-1F8003FC: from there to there; gte: all of the GTE's registers, gte20: one, as
+ * gte_differs numbers them (nobody reads it before it is set again); gte:80052618: all that function leaves there */
+static struct { uint32_t from, to; } ignored[40];
+static uint32_t no_gte[40];
+static int nno_gte;
+static uint32_t word_at(uint32_t a) { return a >> 24 == 0x1F ? RAM_SIZE + (a & (SCRATCH_SIZE - 4)) : a & (RAM_SIZE - 4); }
 static int nignored;
-void rv_check_ignore(uint32_t a) { if (nignored < 40) ignored[nignored++] = a & (RAM_SIZE - 4); }
+static uint8_t gte_ignored[sizeof(RtGte) / 4];
+void rv_check_ignore(const char* s) {
+    if (!strcmp(s, "gte")) { memset(gte_ignored, 1, sizeof gte_ignored); return; }
+    if (!strncmp(s, "gte:", 4)) { if (nno_gte < 40) no_gte[nno_gte++] = strtoul(s + 4, NULL, 16); return; }
+    if (!strncmp(s, "gte", 3)) { const uint32_t k = strtoul(s + 3, NULL, 10); if (k < sizeof gte_ignored) gte_ignored[k] = 1; return; }
+    char* e;
+    const uint32_t a = strtoul(s, &e, 16);
+    if (nignored < 40) { ignored[nignored].from = word_at(a); ignored[nignored++].to = word_at(*e == '-' ? strtoul(e + 1, NULL, 16) : a); }
+}
 static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, uint32_t cv, const uint32_t* c, int from) {
     int d = h->result && v != cv;
     if (d) LOG("CHECK %08X, %s: result %08X, the C's %08X", (unsigned)h->addr, what, (unsigned)v, (unsigned)cv);
@@ -271,7 +299,7 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
         if (k == W) break;
         const uint32_t now = k < RAM_SIZE / 4 ? ((uint32_t*)g_ram)[k] : ((uint32_t*)g_scratch)[k - RAM_SIZE / 4];
         if (now == mem[1][k] || (4 * k < sp + 16 && 4 * k >= sp - STACK)) continue;
-        for (int q = 0; q < nignored; q++) if (ignored[q] == 4 * k) goto next;
+        for (int q = 0; q < nignored; q++) if (4 * k >= ignored[q].from && 4 * k <= ignored[q].to) goto next;
         if (mem[1][k] - CODE_FN(g_rv_kept) < 256) continue; /* (the address of a KEPT variable; the original's is on the stack) */
         /* (where hand-written code keeps the caller's registers: return addresses, $sp, 0x1F8001FC.., 0x1F800238.., and the address of
          * a variable of the caller's: only said) */
@@ -285,15 +313,36 @@ static int compare(const RvHle* h, const char* what, uint32_t sp, uint32_t v, ui
     return d;
 }
 
+/* --dump: the first call that differs: what the memory was before it, as the C leaves it, and as the original does (RAM and
+ * the scratchpad: dump0.bin to dump2.bin), and the arguments and the GTE's control registers (dump.txt) */
+int g_rv_dump;
+static void dump(const uint32_t* r, uint32_t sp) {
+    if (g_rv_dump != 1) return;
+    g_rv_dump = 2;
+    take(3);
+    for (int k = 0; k < 3; k++) {
+        char name[] = "dump0.bin";
+        name[4] += k;
+        FILE* f = fopen(name, "wb");
+        if (f) { fwrite(mem[k == 2 ? 3 : k], 1, RAM_SIZE + SCRATCH_SIZE, f); fclose(f); }
+    }
+    FILE* f = fopen("dump.txt", "w");
+    if (!f) return;
+    for (int k = 0; k < 12; k++) fprintf(f, "%08X\n", (unsigned)(k < 4 ? r[4 + k] : mem[0][(sp + 4 * k - RT_PTR(0)) / 4]));
+    for (int k = 0; k < 32; k++) fprintf(f, "%08X\n", (unsigned)rt_gte_cread((unsigned)k));
+    fclose(f);
+}
 static int gte_differs(const RvHle* h, const char* what, const RtGte* o, const RtGte* c) { /* (its registers) */
     if (!memcmp(o, c, sizeof *o)) return 0;
+    for (int q = 0; q < nno_gte; q++) if (no_gte[q] == h->addr) return 0;
     char more[256] = "";
     uint32_t first = 0, n = 0;
     for (uint32_t k = 0; k < sizeof *o / 4; k++)
-        if (((const uint32_t*)o)[k] != ((const uint32_t*)c)[k]) {
+        if (((const uint32_t*)o)[k] != ((const uint32_t*)c)[k] && !gte_ignored[k]) {
             if (!n++) first = k;
             else if (n < 40) snprintf(more + strlen(more), sizeof more - strlen(more), " %u", (unsigned)k);
         }
+    if (!n) return 0;
     LOG("CHECK %08X, %s: the GTE's word %u%s%s: %08X, the C's %08X", (unsigned)h->addr, what, (unsigned)first, n > 1 ? ", and" : "", more, (unsigned)((const uint32_t*)o)[first], (unsigned)((const uint32_t*)c)[first]);
     return 1;
 }
@@ -694,6 +743,63 @@ static int wanted(uint32_t a) {
     for (int k = 0; k < g_rv_nonly; k++) if (g_rv_only[k] == a) return 1;
     return !g_rv_nonly;
 }
+/* --keep N: every Nth call of the functions that are compared, with the memory before it and what the original has changed in
+ * it, into keep.bin; --replay FILE...: those calls again, with this build's C (no game runs): replay.sh */
+int g_rv_keep;
+typedef struct { uint32_t addr, n, result, instructions, changed; Rest r; RtGte after; } Kept;
+static void keep(uint32_t at, uint32_t n, const Rest* r, uint32_t instructions) {
+    static FILE* f;
+    if (!g_rv_keep || n % (uint32_t)g_rv_keep) return;
+    if (!f && !(f = fopen("keep.bin", "wb"))) return;
+    Kept k = {.addr = at, .n = n, .result = g_cpu.r[2], .instructions = instructions, .r = *r, .after = g_gte};
+    take(3);
+    for (uint32_t w = 0; w < W; w++) if (mem[3][w] != mem[0][w]) { mem[4][k.changed++] = w; }
+    fwrite(&k, sizeof k, 1, f);
+    fwrite(mem[0], 4, W, f);
+    fwrite(mem[4], 4, k.changed, f);
+    for (uint32_t w = 0; w < k.changed; w++) mem[4][w] = mem[3][mem[4][w]];
+    fwrite(mem[4], 4, k.changed, f);
+    fflush(f);
+}
+void rv_check_replay(const char* name) {
+    FILE* f = fopen(name, "rb");
+    Kept k;
+    uint32_t calls_ = 0, bad_ = 0;
+    uint64_t o = 0, c_ = 0;
+    if (!f) { printf("no %s\n", name); return; }
+    __asm__ volatile("csrs mstatus, %0" : : "r"(1 << 9));
+    while (fread(&k, sizeof k, 1, f) == 1) {
+        int i = 0;
+        while (i < (int)g_rv_nhle && g_rv_hle[i].addr != k.addr) i++;
+        if (fread(mem[0], 4, W, f) != W || fread(mem[3], 4, k.changed, f) != k.changed || fread(mem[4], 4, k.changed, f) != k.changed) break;
+        if (i == (int)g_rv_nhle || !wanted(k.addr)) continue;
+        const RvHle* const h = &g_rv_hle[i];
+        give(0);
+        rest_back(&k.r);
+        uint32_t cv = 0;
+        spent[i][1] = 0;
+        const int e = c_in_place(h, &cv);
+        const uint32_t c[3] = {g_rt_rand_seed, g_io_writes[0], g_io_writes[1]};
+        const RtGte cgte = g_gte;
+        take(1);
+        give(0);
+        for (uint32_t w = 0; w < k.changed; w++) *(mem[3][w] < RAM_SIZE / 4 ? (uint32_t*)g_ram + mem[3][w] : (uint32_t*)g_scratch + mem[3][w] - RAM_SIZE / 4) = mem[4][w];
+        char what[20];
+        snprintf(what, sizeof what, "call %u", (unsigned)k.n);
+        if (e) LOG("CHECK %08X, %s: the C meets %s (%08X at %08X of the program: addr2line)", (unsigned)k.addr, what, how[e], (unsigned)trap_at, (unsigned)trap_pc);
+        g_io_writes[0] = c[1];
+        g_io_writes[1] = c[2];
+        const int d = e ? 1 : (compare(h, what, k.r.cpu.r[29], k.result, cv, c, 0) | gte_differs(h, what, &k.after, &cgte)) != 0;
+        if (d) dump(k.r.cpu.r, k.r.cpu.r[29]);
+        calls_++;
+        bad_ += d;
+        o += k.instructions;
+        c_ += spent[i][1];
+        printf("%08X %s: %u instructions, the C %u%s\n", (unsigned)k.addr, what, (unsigned)k.instructions, (unsigned)spent[i][1], d ? ", differs" : "");
+    }
+    printf("REPLAYED %s: %u calls, %u differ; %llu instructions, the C %llu\n", name, (unsigned)calls_, (unsigned)bad_, (unsigned long long)o, (unsigned long long)c_);
+    fclose(f);
+}
 void rv_checked(uint32_t at) {
     int i = 0;
     while (g_rv_hle[i].addr != at) i++;
@@ -729,13 +835,17 @@ void rv_checked(uint32_t at) {
         give(0);
         rest_back(&r);
         blocks_clear(i);
-        g_rv_enter(g_rv_lo + h->orig);
+        const uint64_t before = spent[i][0];
+        TIMED(h, 0, g_rv_enter(g_rv_lo + h->orig));
         blocks_ran(i);
+        keep(at, n, &r, (uint32_t)(spent[i][0] - before));
         char what[20];
         snprintf(what, sizeof what, "call %u", (unsigned)n);
         compared[i]++;
         if (e) LOG("CHECK %08X, %s: the C meets %s (%08X at %08X of the program: addr2line)", (unsigned)at, what, how[e], (unsigned)trap_at, (unsigned)trap_pc);
+        const uint32_t was = bad[i];
         bad[i] += e ? 1 : (compare(h, what, r.cpu.r[29], g_cpu.r[2], cv, c, 0) | gte_differs(h, what, &g_gte, &cgte)) != 0;
+        if (bad[i] != was) dump(r.cpu.r, r.cpu.r[29]);
     } else if (!last) {
         rest_back(&r);
         g_rv_enter(g_rv_lo + h->orig);
@@ -768,6 +878,10 @@ void rv_check_report(void) {
         if (h->args < 0 || !wanted(h->addr)) continue;
         printf("COMPARED %08X: %u of %u, %u differ; %u trials of %u, %u differ\n", (unsigned)h->addr, (unsigned)compared[i], (unsigned)calls[i], (unsigned)bad[i],
                (unsigned)valid[i], (unsigned)tried[i], (unsigned)tbad[i]);
+#ifdef RV_SPEED
+        if (compared[i]) printf("SPEED %08X: %u calls, the original %u instructions each, the C %u\n", (unsigned)h->addr, (unsigned)compared[i],
+                                (unsigned)(spent[i][0] / compared[i]), (unsigned)(spent[i][1] / compared[i]));
+#endif
         printf("ENDED %08X: %u %u %u %u; registers %u; null", (unsigned)h->addr, (unsigned)ended[i][1], (unsigned)ended[i][2], (unsigned)ended[i][3], (unsigned)ended[i][4], (unsigned)registers[i]);
         for (int k = 0; k < 6 && null_at[i][k]; k++) printf(" %X", (unsigned)(null_at[i][k] & 0xFFFFF));
         printf("\n");

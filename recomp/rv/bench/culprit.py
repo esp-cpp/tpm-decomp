@@ -17,7 +17,7 @@ def good(lo, hi): # these interpreted: right?
     a += ['--interp', f'{F[lo]:x}', f'{F[hi]:x}']
     open(d + '/args.txt', 'w').write('\n'.join(a) + '\n')
     with open(d + '/log', 'w') as f:
-        try: subprocess.run([H + '/run.sh', W + '/rv.elf', d], stdout=f, stderr=f, timeout=240)
+        try: subprocess.run([H + '/run.sh', W + '/rv.elf', d], stdout=f, stderr=f, timeout=int(os.environ.get('T', 240)))
         except subprocess.TimeoutExpired: pass
     r = line(d + '/log'); ok = bool(r) and r[0] == want[0] and r[2] == want[2]
     print(f'interpreted {F[lo]:08X}-{F[hi]:08X}: {"right" if ok else "wrong"}', flush=True); subprocess.run(['rm', '-rf', d]); return ok

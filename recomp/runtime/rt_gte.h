@@ -228,3 +228,26 @@ static inline __attribute__((always_inline)) void rt_gte_cwrite(unsigned idx, ui
     default: g->flag = v; break;
     }
 }
+
+/* RTPS's second half, for C that turns its points itself (from the camera: MAC1 to MAC3): where on the screen that is, the
+ * word SXY2 would have. It changes no register. rt_gte_screen: any place; rt_gte_project: the same, inline where the
+ * division and the products fit in 32 bits (behind the screen, all but always). */
+extern const uint8_t rt_gte_unr[257];
+uint32_t rt_gte_screen(int32_t x, int32_t y, int32_t z);
+static inline __attribute__((always_inline)) uint32_t rt_gte_project(int32_t x, int32_t y, int32_t z) {
+    const uint32_t h = g_gte.h;
+    if (__builtin_expect((uint32_t)z <= h || (uint32_t)z > 0xFFFF || ((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000)) > 0xFFFF, 0))
+        return rt_gte_screen(x, y, z);
+    union { float f; uint32_t u; } e = {.f = (float)z}; /* (its exponent: the leading zeros, without Zbb) */
+    const uint32_t zeros = 142u - (e.u >> 23);
+    uint32_t d = (uint32_t)z << zeros;
+    const uint32_t u = rt_gte_unr[(d - 0x7FC0) >> 7] + 0x101;
+    d = (0x2000080u - d * u) >> 8;
+    d = (0x0000080u + d * u) >> 8;
+    const int32_t q = (int32_t)(((uint64_t)(h << zeros) * d + 0x8000u) >> 16);
+    x = (q * x + g_gte.ofx) >> 16;
+    y = (q * y + g_gte.ofy) >> 16;
+    x = x < -0x400 ? -0x400 : x > 0x3FF ? 0x3FF : x;
+    y = y < -0x400 ? -0x400 : y > 0x3FF ? 0x3FF : y;
+    return (uint32_t)(x & 0xFFFF) | (uint32_t)y << 16;
+}

@@ -31,19 +31,19 @@ https://github.com/user-attachments/assets/a1001e13-553d-4048-aa23-dba5409316e3
 <img src="docs/images/tpm-conference.jpg" width="32%"> <img src="docs/images/tpm-corridor.jpg" width="32%"> <img src="docs/images/tpm-pause.jpg" width="32%">
 </p>
 
-On the M5Stack Tab5 (ESP32-P4, two 360 MHz RISC-V cores) it plays at 25 to
-30 fps in the levels against the game's 30, with sound, music, speech, the
+On the M5Stack Tab5 (ESP32-P4, two 360 MHz RISC-V cores) it draws 25 to
+30 frames a second in the levels against the game's 30, with sound, music, speech, the
 full-motion movies (MDEC + XA) and save states. The
 decompilation below continues alongside it; decompiled functions can replace
 translated ones one at a time.
 
 Decompilation status: the executable is split (splat) and rebuilds byte-identical from
 `INCLUDE_ASM` stubs; PSY-Q library functions are identified by signature; the
-disc's file system is understood. First C: `main`, the file layer, the sound channels, some of the
-animation and text; most of it is correct but a few instructions off matching,
-so it builds under `NON_MATCHING` (the port build) only. The Tab5's build runs
-these functions in place of the translated ones
-([recomp/README.md](recomp/README.md)). See
+disc's file system is understood. The game's first code segment is C: 850
+functions, each one checked against the original and read twice. It does the
+same, but does not compile to the same instructions yet, so it builds under
+`NON_MATCHING` (the port build) only. The Tab5's build runs these functions in
+place of the translated ones ([recomp/README.md](recomp/README.md)). See
 [docs/LAYOUT.md](docs/LAYOUT.md) for everything known about the image and the
 disc, and [docs/PLAN.md](docs/PLAN.md) for the road map.
 
