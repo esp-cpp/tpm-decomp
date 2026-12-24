@@ -974,14 +974,6 @@ void func_8001A550(s32 text, s32 x, s32 y) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001A5EC);
 #else
-/* func_80015B10 leaves 32 in t2, if there is some text (text.h) */
-static inline s32 text_width(s32 font, u8* text) {
-    s32 width = func_80015B10(font, text);
-    if (width != 0) {
-        LEFT(32);
-    }
-    return width;
-}
 /* and the cross: its picture is at x, the text ends there */
 void func_8001A5EC(s32 text, s32 x, s32 y) {
     s32 width;
@@ -989,7 +981,7 @@ void func_8001A5EC(s32 text, s32 x, s32 y) {
         x = 264;
         y = 216;
     }
-    width = text_width(FONT_BIG, D_80078018[text]) + 5;
+    width = func_80015B10(FONT_BIG, D_80078018[text]) + 5;
     func_80015738(399, x, y - 17, 20, 0, 0);
     func_80015E18(FONT_BIG, x - width, y, D_80078018[text], 7, 0);
 }
@@ -1078,7 +1070,6 @@ void func_8001A7AC(s32 x, s32 y, s32 volume) {
         func_8001A698(x + at, y, percent, red >> dark, 128 >> dark, 0, (red + more) >> dark, (128 - less) >> dark, 0);
     }
     func_8001527C(x, y, 100, 10, 25, 0);
-    LEFT(25 * 4);
 }
 #endif
 
@@ -1113,7 +1104,7 @@ void func_8001A91C(void) {
         s32 x = b->x;
         s32 y = b->y;
         if (b->text[0] & 0x8000) {
-            x -= text_width(FONT_SMALL, D_80078018[b->text[type] & 0x7FFF]);
+            x -= func_80015B10(FONT_SMALL, D_80078018[b->text[type] & 0x7FFF]);
         }
         func_8001597C(FONT_SMALL, x, y, D_80078018[b->text[type] & 0x7FFF], 20);
     }
@@ -1130,7 +1121,7 @@ void func_8001A91C(void) {
     func_80015738(12, 254, 68, 20, 0, 0);
     number[0] = '1' + (MENU->controls & ~CONTROLS_SHOWN);
     number[1] = 0;
-    func_8001597C(FONT_BIG, 160 - text_width(FONT_BIG, number) / 2, 82, number, 20);
+    func_8001597C(FONT_BIG, 160 - func_80015B10(FONT_BIG, number) / 2, 82, number, 20);
 }
 #endif
 
@@ -1524,6 +1515,7 @@ void func_8001B794(void) {
     func_80061934(0);
     func_80063C90(&D_80077FAC, D_801FD800);
     func_80061934(0);
+    LEFT(160); /* (PutDispEnv and PutDrawEnv copy with the BIOS's memcpy: its table's address) */
 }
 #endif
 
@@ -1579,7 +1571,7 @@ s32 func_8001BA88(void) {
                 light = 0;
             }
             mode = func_8001B6B0(&text, &line, 0, D_80077FB4[light]);
-            width = text_width(FONT_BIG, text);
+            width = func_80015B10(FONT_BIG, text);
             if (mode == 0) {
                 func_8001597C(FONT_BIG, 160 - (width >> 1), at, text, 0);
             } else if (mode == 1) {
@@ -1847,7 +1839,7 @@ void func_8001C2D4(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu2", func_8001C808);
 #else
-/* color 1 goes up and down between dark and light green */
+/* color 1 goes up and down between orange and yellow */
 void func_8001C808(void) {
     u8* color = D_80077B90[1];
     if (!(color[3] & 1)) {
