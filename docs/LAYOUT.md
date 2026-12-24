@@ -19,7 +19,7 @@ Developer: Big Ape Productions, for LucasArts, 1999. The internal codename is
 | `0x8005E210` | `0x4EA10` | `__start` (PSY-Q startup: clears `gp..0x801FF000`, heap = `0x800CBCBC`, jumps to `main` `0x800236D8`) |
 | `0x8006044C` | `0x50C4C` | PSY-Q libraries (first signature-matched object; see below) |
 | `0x80071590` | `0x61D90` | game `.rodata` / `.data` (file table at `0x800715A0`, stream table at `0x80071FA8`) |
-| `0x800838E4` | `0x740E4` | second `.text`: hand-written GTE / ordering-table routines (`asm/us/gte_asm.s`) |
+| `0x800838E4` | `0x740E4` | second `.text`: hand-written GTE / ordering-table routines (`src/draw.c`) |
 | `0x8008585C` | `0x7605C` | library `.rdata` / `.data` |
 | `0x8008630C` | `0x76B0C` | `gp`; `.sbss` (zeros, still in the file image up to `0x80086800`) |
 | `0x80086800` | | `.bss` to `0x800CBCBC`; the heap follows |

@@ -36,7 +36,7 @@ INCLUDE_ASM("asm/us/nonmatchings/anim", func_8002EFE8);
 void func_8002EFE8(void) {
     StreakEdge* e;
     s32 i, k;
-    for (e = D_800B75D8; e->face != NULL; e++) {
+    for (e = D_800B75D8; e != D_800B75D8 + 4 && e->face != NULL; e++) { /* (four: see EDGES_END in draw.c) */
         s32 n = -1;
         for (i = 0; i < 4 && n == -1; i++) {
             if (D_800B75FC[i].face == e->face) {

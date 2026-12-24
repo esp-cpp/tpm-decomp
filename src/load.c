@@ -95,8 +95,8 @@ void func_800129F4(char* name) {
     D_8009A9A0 = (Level*)D_800BBCE4;
     func_800119B8(path, D_800BBCE4, &size, 1);
     D_80077938 = 0;
-    RELOCATE(D_8009A9A0->unk0);
-    RELOCATE(D_8009A9A0->unk4);
+    RELOCATE(D_8009A9A0->modelPoints);
+    RELOCATE(D_8009A9A0->modelFaces);
     func_80012DCC();
     func_80012EE0();
     func_80012F54();

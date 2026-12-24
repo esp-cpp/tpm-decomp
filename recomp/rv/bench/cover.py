@@ -30,7 +30,7 @@ for x in glob.glob(sys.argv[1] + '/*/counts.txt'):
 starts=sorted(at)
 rows=[]; callers=collections.defaultdict(set); callees={}
 for k,a in enumerate(starts):
-    e=min([x for x in (starts[k+1] if k+1<len(starts) else 0x8006044c, 0x80057734 if a<0x80057734 else 1<<32) if x>a])
+    e=min(x for x in (*starts[k+1:k+2],0x80057734,0x8006044C,0x8008585C) if x>a) # (where the game's code ends, both times)
     L=[w(p) for p in range(a,e,4)]
     while L and L[-1]==0: L.pop()
     e=a+4*len(L)

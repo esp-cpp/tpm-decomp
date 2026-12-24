@@ -12,7 +12,7 @@ none, so the work is the decompilation itself. The size of the job:
 |---|---|---|
 | game C (`src/game*.c`) | ~823 | ~290 KB |
 | hand-written asm in `.text` | a few dozen | ~25 KB |
-| GTE/OT asm after the data (`gte_asm`) | ~16 | 8 KB |
+| GTE/OT asm after the data (`src/draw.c`) | 19 | 8 KB |
 | PSY-Q libraries | ~300 | ~70 KB: **not** decompiled: psyz replaces them |
 | `FMV.CPE` overlay | ? | 84 KB: not needed (movies can go through psyz's MDEC or be skipped) |
 
@@ -47,8 +47,8 @@ reasonable effort, keep the correct non-matching C under `NON_MATCHING`
 1. the file / CD layer (small, and the port replaces its bottom half with SD
    reads, as `virtual_cd.c` does for MGS)
 2. the frame loop, task manager, pad input, memory allocator
-3. the renderer (ordering tables, primitives) and the GTE asm (`gte_asm`):
-   these 16 hand-written routines have to be rewritten in C (with psyz's
+3. the renderer (ordering tables, primitives) and the GTE asm (`src/draw.c`):
+   these 19 hand-written routines have to be rewritten in C (with psyz's
    software GTE), as MGS's port did for its asm
 4. level loading, then actors / AI / gameplay (the bulk), level by level:
    the Naboo swamp level (`SWAMP.LVL`) first
@@ -89,10 +89,8 @@ Next for the recompiled game:
 - [x] decompiled C in place of translated functions (`recomp/native.us.txt`),
       each checked against the one it replaces, call by call
       (`recomp/rv/bench`, `RV_CHECK`), and read a second time: all of the
-      functions of the first `.text` up to `0x8006044C`, the
-      hand-written ones too (2026-12-24). Still translated: the second
-      `.text` (`asm/us/gte_asm.s`, 19 hand-written functions), the PSY-Q
-      libraries, `__start`
+      game's functions, the hand-written ones too, in both `.text`s
+      (2026-12-24). Still translated: the PSY-Q libraries, `__start`
 - [x] function pointers for C (2026-12-23)
 - [ ] a build without the executable's code: the game's data from the disc,
       and the libraries' functions that are left by psyz's

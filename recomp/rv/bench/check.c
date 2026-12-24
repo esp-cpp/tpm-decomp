@@ -744,7 +744,7 @@ static int wanted(uint32_t a) {
     return !g_rv_nonly;
 }
 /* --keep N: every Nth call of the functions that are compared, with the memory before it and what the original has changed in
- * it, into keep.bin; --replay FILE...: those calls again, with this build's C (no game runs): replay.sh */
+ * it, into keep.bin; --kept FILE...: those calls again, with this build's C (no game runs): replay.sh */
 int g_rv_keep;
 typedef struct { uint32_t addr, n, result, instructions, changed; Rest r; RtGte after; } Kept;
 static void keep(uint32_t at, uint32_t n, const Rest* r, uint32_t instructions) {

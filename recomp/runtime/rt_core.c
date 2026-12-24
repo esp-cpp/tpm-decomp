@@ -354,9 +354,9 @@ void rt_set_realtime(int on) {
 
 #define THROTTLE_SLACK_US 2000 /* ahead by this much: sleep */
 #define THROTTLE_LAG_US 50000  /* behind by more: forget the debt */
-static void rt_throttle(void) {
-    static uint32_t n;
-    if (++n & 63) return; /* every 64 polls is plenty */
+/* The game's clock is held to the wall clock: here, before a vblank the game waits for (hw_vsync_poll) ... */
+void rt_keep_time(void) {
+    if (!realtime) return;
     int64_t emu_us = (int64_t)(g_now / 33.8688);
     int64_t wall_us = (int64_t)(plat_time_us() - rt_epoch_us);
     int64_t ahead = emu_us - wall_us;
@@ -367,6 +367,14 @@ static void rt_throttle(void) {
     } else if (ahead < -THROTTLE_LAG_US) {
         rt_epoch_us += (uint64_t)(-ahead - THROTTLE_LAG_US);
     }
+}
+
+/* ... and by the way. (Not only by the way: decompiled C has no polls, and a game that is C runs some frames ahead between
+ * two of them, and sleeps then. Their lists come all at once, and the worker drops frames.) */
+static void rt_throttle(void) {
+    static uint32_t n;
+    if (++n & 63) return; /* every 64 polls is plenty */
+    rt_keep_time();
 }
 
 static volatile int exit_requested, pause_requested;

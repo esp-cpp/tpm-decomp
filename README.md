@@ -39,8 +39,9 @@ translated ones one at a time.
 
 Decompilation status: the executable is split (splat) and rebuilds byte-identical from
 `INCLUDE_ASM` stubs; PSY-Q library functions are identified by signature; the
-disc's file system is understood. The game's first code segment is C: 850
-functions, each one checked against the original and read twice. It does the
+disc's file system is understood. The game is C: all of its 869
+functions, each one checked against the original and read twice (what is left
+are the PSY-Q libraries and `__start`). It does the
 same, but does not compile to the same instructions yet, so it builds under
 `NON_MATCHING` (the port build) only. The Tab5's build runs these functions in
 place of the translated ones ([recomp/README.md](recomp/README.md)). See
