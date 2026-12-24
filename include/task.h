@@ -44,7 +44,7 @@ Task* func_80030A2C(Task* id);
 s32 func_80030A70(Task* id, char* to, s32 size);
 Task* func_80030AC0(char* name, s32 n);
 
-/* ---- what runs each frame, before the tasks' MSG_FRAME: the player, the enemies, the shots ---- */
+/* ---- what runs each frame, before the tasks' MSG_FRAME: the shots, the enemies, the player ---- */
 typedef struct {
     /* 0x0 */ void (*func)(void);
     /* 0x4 */ void (*touched)(void); /* one of its bodies touches another (D_800B77C4...) */

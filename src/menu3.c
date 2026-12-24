@@ -206,7 +206,7 @@ void func_8001CA1C(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/menu3", func_8001CC08);
 #else
-void func_8001164C(s32 width, s32 height, s32 clears, s32 unused);
+void func_8001164C(s32 width, s32 height, s32 clears, s32 unused); /* (always 320 x 240) */
 /* the screen for the menus: 0, 0 is its corner */
 void func_8001CC08(void) {
     func_8001164C(320, 240, 1, 1);
@@ -955,7 +955,7 @@ INCLUDE_ASM("asm/us/nonmatchings/menu3", func_8001E764);
 #else
 extern u8 D_80077B40; /* subtitles (options) */
 /* Left and right turn a volume (0 to 255) down and up, and it off and on; speech that goes off turns the subtitles on.
- * 1: it has changed */
+ * 0: neither is down, or it has just gone off */
 s32 func_8001E764(s32 left, s32 right, u16* volume, u8* on, s32 speech) {
     s32 changed = 0;
     speech = (u8)speech;

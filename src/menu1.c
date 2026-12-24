@@ -52,7 +52,7 @@ void func_8001CFEC(void);        /* loads the menus' pictures */
 void func_80014678(void);        /* the music ends */
 s32 VSync(s32 mode);
 /* A movie plays (-1: none, only what is read from the disc ends). The player is a program of its own that takes the
- * level's place; what it is to play is in the scratchpad, or where the program itself says. */
+ * level's place; what it is to play is where the program itself says (or in the scratchpad, if it does not: it does). */
 void func_80015F5C(s32 movie) {
     MovieCall* call = SCRATCH(0);
     s32 size = 0;

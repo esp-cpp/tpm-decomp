@@ -38,7 +38,7 @@ typedef struct {
     /* 0x01F */ u8 dark;      /* more than 1: the screen is off for some frames */
     /* 0x020 */ u8 big;       /* twice as high */
     /* 0x021 */ u8 unk21;
-    /* 0x022 */ u16 deaf;     /* so many frames without buttons */
+    /* 0x022 */ u16 deaf;     /* so many frames the title does not look at X and start */
     /* 0x024 */ u16 page;     /* PAGE_ */
     /* 0x026 */ u16 unk26;
     /* 0x028 */ u16 testLine;
@@ -61,7 +61,7 @@ typedef struct {
     /* 0x05C */ s32 clipped;
     /* 0x060 */ s32 credits;  /* how far they are, << 16 */
     /* 0x064 */ s32 flags;    /* 1: no level is there */
-    /* 0x068 */ u32 idle;     /* so many frames without a button */
+    /* 0x068 */ u32 idle;     /* so many frames without a button on the title */
     /* 0x06C */ ScreenEnvs saved; /* while the credits, or a movie, have their own */
 } Menu; /* size = 0x14C */
 AT(Menu, back, 0x8);

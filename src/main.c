@@ -104,7 +104,7 @@ extern s32 D_800B6ADC, D_800B6AD8; /* the game is over (to the title), and how t
 extern s32 D_800B6AE8;                              /* so many frames without buttons */
 extern s32 D_80077918;                              /* when the last frame was shown */
 extern s16 D_8008897C;                              /* the picture gets brighter (1) or darker (-1) */
-extern s16 D_80088A10, D_80088A0C;                  /* (0: black, 32: as it is) */
+extern s16 D_80088A10, D_80088A0C;                  /* the frames since a fade was over (to 3); 0: black, 32: as it is */
 extern s32 D_800792A0;                              /* (nothing reads it) */
 extern s32 D_800B88C0;                              /* how often a level was started again */
 /* what all parts of the game are told (func_800308C8) */
@@ -412,7 +412,7 @@ AT(Shot, kind, 0x50);
 #define SHOT_STAYS 0x400000  /* it goes on after it has hit something */
 #define SHOT_NO_WALLS 0x4000000
 #define SHOT_PUSHED 0x10000000 /* by the Force */
-#define SHOT_HELD 0x20000000 /* does not grow old in this frame */
+#define SHOT_HELD 0x20000000 /* is not over in this frame, however old it is */
 #define SHOT_GONE 0x40000000
 #define SHOT_HIT_35 0x80000000 /* (only once) */
 extern ShotKind D_80079354[];

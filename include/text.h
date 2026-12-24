@@ -8,7 +8,7 @@
 extern u8 D_80077B90[][4]; /* the colors of texts and lines */
 /* The characters and small pictures of the menus, in textures */
 typedef struct {
-    /* 0x00 */ u16 foot; /* how far below the line; bits 8 to 14: its texture page's column */
+    /* 0x00 */ u16 foot; /* how far below the line; bits 8 to 11: its texture page's column, 15: the lower ones */
     /* 0x02 */ u16 clut;
     /* 0x04 */ u8 v, u;
     /* 0x06 */ u8 height;

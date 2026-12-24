@@ -192,9 +192,9 @@ INCLUDE_ASM("asm/us/nonmatchings/memcard", func_8001F1F4);
 s32 func_80051BD8(void* from);
 /* and the rest, when the level is there */
 s32 func_8001F1F4(void) {
-    s32 ok = func_80051BD8(D_801FD800.state);
+    s32 failed = func_80051BD8(D_801FD800.state);
     D_8009A9A0->time = D_801FD800.time;
-    return ok;
+    return failed;
 }
 #endif
 
