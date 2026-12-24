@@ -252,7 +252,7 @@ s32 func_80030C44(void) {
 #ifndef NON_MATCHING
 INCLUDE_ASM("asm/us/nonmatchings/task", func_80030C64);
 #else
-/* (the level's) */
+/* the menu in a level */
 s32 func_80030C64(void) {
     return func_8001D910(5);
 }
