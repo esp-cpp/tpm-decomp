@@ -73,4 +73,18 @@ void rv_waits(void);
 #define KEPT
 #endif
 
+/* A call of a function without arguments, with a number in s4. func_80057738 (hand-written: the edges near the player)
+ * looks there for how wide it searches, but nobody has put it there; it is what the main loop keeps in s4. In the port
+ * the game's s4 is x22 (rv_xlate.c), where C has something else. */
+#ifdef TPM_PORT
+#define WITH_S4(VALUE, FUNCTION) \
+    __asm__ volatile("mv x22, %0\n\tjalr %1" \
+                     : : "r"(VALUE), "r"(FUNCTION) \
+                     : "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "x22", \
+                       "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "ft8", "ft9", "ft10", "ft11", \
+                       "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7", "memory")
+#else
+#define WITH_S4(VALUE, FUNCTION) FUNCTION()
+#endif
+
 #endif /* INCLUDE_ASM_H */
