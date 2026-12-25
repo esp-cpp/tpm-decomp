@@ -244,7 +244,8 @@ extern const uint8_t rt_gte_unr[257];
 uint32_t rt_gte_screen(int32_t x, int32_t y, int32_t z);
 static inline __attribute__((always_inline)) uint32_t rt_gte_project(int32_t x, int32_t y, int32_t z) {
     const uint32_t h = g_gte.h;
-    if (__builtin_expect((uint32_t)z <= h || (uint32_t)z > 0xFFFF || ((uint32_t)(x + 0x8000) | (uint32_t)(y + 0x8000)) > 0xFFFF, 0))
+    /* (x and y: the quotient is 10000h at most, and an offset of less than 512 pixels still fits beside the product) */
+    if (__builtin_expect((uint32_t)z <= h || (uint32_t)z > 0xFFFF || (uint32_t)(x + 0x7E00) > 0xFC00 || (uint32_t)(y + 0x7E00) > 0xFC00, 0))
         return rt_gte_screen(x, y, z);
     union { float f; uint32_t u; } e = {.f = (float)z}; /* (its exponent: the leading zeros, without Zbb) */
     const uint32_t zeros = 142u - (e.u >> 23);
