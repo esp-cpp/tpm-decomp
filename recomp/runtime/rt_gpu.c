@@ -1172,14 +1172,23 @@ static void front_in_order(int n, uint32_t now, uint32_t bands) {
     front_state(now);
 }
 
+/* A list goes over a piece several times: its opaque primitives, then, one by one,
+ * its blended ones. The picture's rows are 2 KB apart in VRAM, which leaves the
+ * ESP32-P4's L2 cache (256 KB) room for some 130 of them, less what textures and
+ * the game take. With 128 rows at first, the picture came from PSRAM two to three
+ * times a frame; with 48 rows it is once and a bit, for 2 % more instructions. */
+#ifndef FRONT_PIECE
+#define FRONT_PIECE 3 /* bands the worker takes at a time, at most */
+#endif
+
 /* ---- the helper (rt_gpu_set_helper) ----
  * A task on the other core, below the game's thread, draws bands of a list
  * together with the worker. Bands lo .. hi - 1 of `hand` are nobody's yet: the
  * worker takes them from the top, half of what is left at a time (what lies
- * over a border is set up on both sides), the helper from the bottom, one by
- * one. If the helper gets no time the worker takes them all; if it is still in
- * its last one when none is left, it is lifted over the game until that is
- * done. All else a list needs, the worker has made before.
+ * over a border is set up on both sides) but FRONT_PIECE at most, the helper
+ * from the bottom, one by one. If the helper gets no time the worker takes them
+ * all; if it is still in its last one when none is left, it is lifted over the
+ * game until that is done. All else a list needs, the worker has made before.
  * Between lists the helper has nothing: there it can end, and start again. */
 static uint32_t hand;    /* a list's number << 16 | hi << 8 | lo */
 static uint32_t helped;  /* bands the helper has drawn of this list */
@@ -1235,7 +1244,8 @@ static void job_draw(void) {
     plat_gpu_helper_wake();
     uint32_t w = __atomic_load_n(&hand, __ATOMIC_RELAXED);
     for (;;) {
-        const int lo = (int)(w & 0xFF), hi = (int)(w >> 8 & 0xFF), n = (hi - lo + 1) / 2;
+        const int lo = (int)(w & 0xFF), hi = (int)(w >> 8 & 0xFF), half = (hi - lo + 1) / 2;
+        const int n = half < FRONT_PIECE ? half : FRONT_PIECE;
         if (lo >= hi) break;
         if (!__atomic_compare_exchange_n(&hand, &w, w + (uint32_t)n, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
         job_bands(lo, lo + n, front_arena, FRONT_ARENA);
