@@ -19,7 +19,7 @@ cmake -S sdk -B build-sdk -G Ninja -DEMU_SDK_DIR=<emu-sdk> -DEMU_SDK_ESPP_DIR=<e
 cmake --build build-sdk        # -> build-sdk/tpm.core, for /sdcard/cores/
 ```
 
-`psyz` is [esp-cpp/psyz](https://github.com/esp-cpp/psyz), branch `esp32p4`
+`psyz` is [esp-cpp/psyz](https://github.com/esp-cpp/psyz), branch `tpm`
 (`recomp/psyz` here is one). Of
 [mgs_reversing](https://github.com/esp-cpp/mgs_reversing) (branch `esp32p4`) it
 takes the picture's colours and the boards' calls.

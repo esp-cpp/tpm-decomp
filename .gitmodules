@@ -4,4 +4,4 @@
 [submodule "recomp/psyz"]
 	path = recomp/psyz
 	url = https://github.com/esp-cpp/psyz.git
-	branch = esp32p4
+	branch = tpm
