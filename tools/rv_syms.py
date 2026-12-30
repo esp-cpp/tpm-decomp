@@ -57,7 +57,31 @@ def main():
             else:
                 need.add(u)
     print("/* Made by tools/rv_syms.py: the game's names in the decompiled functions that run. Names and addresses only. */")
-    print("""/* Guest RAM (a part of its own in a platform's save states). Its pointers are the host's: at a multiple of its size, in
+    print("""#if defined(RV_INTERP) && defined(__XTENSA__)
+/* An ESP32-S3: guest RAM is where the platform has put it (sdk/tpm_engine.cpp), and a function's name a stub for it
+ * (rv_in_xtensa.S) */
+    .globl g_ram
+    .set g_ram, 0x3D000000
+.macro VAR name, at
+    .globl \\name
+    .set \\name, g_ram + \\at
+.endm
+    .section .text.in_stubs, "ax"
+.macro FUNC name, at
+    .align 4
+    .globl \\name
+    .type \\name, @function
+\\name:
+    entry a1, 64
+    movi a8, g_ram + \\at
+    movi a9, in_stub_common
+    jx a9
+.endm
+.macro HAND name, at
+    FUNC \\name, \\at
+.endm
+#else
+/* Guest RAM (a part of its own in a platform's save states). Its pointers are the host's: at a multiple of its size, in
  * the first 4 MB of 16, and the scratchpad (g_rv_page) in the first 8 of the same (rv.h) */
     .section .bss.g_ram, "aw", @nobits
     .balign 0x200000
@@ -71,6 +95,9 @@ g_ram:
     .globl \\name
     .set \\name, g_ram + \\at
 .endm
+.macro FUNC name, at
+    VAR \\name, \\at
+.endm
 /* a hand-written function */
 .macro HAND name, at
     .section .text.\\name, "ax"
@@ -82,6 +109,7 @@ g_ram:
     lw t0, %lo(g_rv_call)(t0)
     jr t0
 .endm
+#endif
 """)
     for n in sorted(need):
         m = re.match(r"(?:D|func)_([0-9A-F]{8})$", n)
@@ -95,7 +123,7 @@ g_ram:
         is_hand = any(x <= a < y for x, y in hand) and (a in funcs or n.startswith("func_")) and not n.startswith("D_")
         if lo <= a < hi and a not in funcs and not is_hand and not n.startswith("D_"):
             sys.exit("rv_syms.py: %s is no function's start" % n)
-        print("%s %s, 0x%X" % ("HAND" if is_hand else "VAR", n, a & 0x1FFFFF))
+        print("%s %s, 0x%X" % ("HAND" if is_hand else "FUNC" if a in funcs and not n.startswith("D_") else "VAR", n, a & 0x1FFFFF))
 
 
 main()

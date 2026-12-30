@@ -1,6 +1,6 @@
 #!/bin/bash
-# build.sh c|rv OUT.elf [cflags...]: the game on a bare RV32 machine for QEMU (run.sh), its code by tools/recomp.py
-# and GCC (c) or by the translator at start (rv). GEN: recomp.py's output (made if missing), DISC, EXE.
+# build.sh c|rv|in OUT.elf [cflags...]: the game on a bare RV32 machine for QEMU (run.sh), its code by tools/recomp.py
+# and GCC (c) or by the translator at start (rv), or what is not C of it interpreted (in). GEN: recomp.py's output (made if missing), DISC, EXE.
 set -e
 B=$(cd "$(dirname "$0")" && pwd); R=$(cd "$B/../.." && pwd); D=$(cd "$R/.." && pwd)
 kind=$1; out=$2; shift 2
@@ -16,6 +16,7 @@ if [ "$kind" = c ]; then
   [ -f "$GEN/recomp_table.c" ] || python3 "$D/tools/recomp.py" "$EXE" "$GEN" --files 16 --scratch-sites "$D/config/scratch_sites.us.txt" ${DISC:+--disc "$DISC"} $RECOMP_FLAGS
   CF="$CF -I$GEN"; srcs+=("$GEN"/recomp_*.c)
 else
+  [ "$kind" != in ] || CF="$CF -DRV_INTERP"
   CF="$CF -DRT_RV -I$R/rv"; native=("$D"/src/*.c "$R"/rv/*.S); srcs+=("$R"/rv/*.c "$B/check.c")
 fi
 srcs+=("$B/helper.c")
@@ -33,7 +34,7 @@ for s in "${srcs[@]}"; do
 done
 for s in "${native[@]}"; do # the decompiled functions (recomp/native.us.txt), and the game's names for them
   o=$O/$(basename "${s%.*}").o; objs+=("$o"); rm -f "$o"
-  $CC $ARCH -O2 -g -w -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -DRT_RV -Dmain=tpm_main -I"$D/include" -I"$D/recomp/runtime" -I"$D/recomp/rv" -c "$s" -o "$o" &
+  $CC $ARCH -O2 -g -w -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fomit-frame-pointer -DTPM_PORT -DNON_MATCHING -DRT_RV $([ "$kind" != in ] || echo -DRV_INTERP) -Dmain=tpm_main -I"$D/include" -I"$D/recomp/runtime" -I"$D/recomp/rv" -c "$s" -o "$o" &
 done
 rm -f "$O/bench_main.o"; $CC $CF -c "$B/bench_main.c" -o "$O/bench_main.o" || { wait; exit 1; }
 wait

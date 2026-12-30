@@ -110,6 +110,9 @@ int rt_snap_preserve(void*** out, int max);
  * checksum of the code translated in this run (0: none). A state loads only
  * where it is the same. */
 uint32_t rt_code_id(void);
+/* Everything of rt_boot's is in its place (plat_alloc has given all that it will, the code is translated), and the game
+ * runs: before that nothing of a state can be compared, nor put back. */
+int rt_booted(void);
 void rt_snap_restored(void);
 /* With the game stopped at its checkpoint: once rt_gpu_queue_empty() (the
  * workers drained the GPU queue), rt_snap_dead lists the plat_alloc'd ranges

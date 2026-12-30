@@ -840,6 +840,7 @@ static const uint32_t rv_overlay_ptrs[] = {
 #define RV_HLE(X) \
     X(0x8006044C, PadInitDirect, 1) \
     X(0x80060D38, VSync, 1) \
+    X(0x80060EB0, v_wait, 1) \
     X(0x80061934, DrawSync, 1) \
     X(0x80067FB4, MemCardInit, 0) \
     X(0x80067FE0, MemCardEnd, 0) \
@@ -860,6 +861,7 @@ static const uint32_t rv_overlay_ptrs[] = {
     X(0x800694F4, MemCardDeleteFile, 0) \
     X(0x800696B0, MemCardFormat, 0) \
     X(0x8006973C, MemCardUnformat, 0) \
+    X(0x8006F338, delay, 0) \
     X(0x8006FE40, _patch_gte, 0) \
     X(0x800713C8, _patch_card, 0) \
     X(0x8007145C, _patch_card2, 0) \

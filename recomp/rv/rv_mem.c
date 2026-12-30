@@ -5,6 +5,8 @@
  * whether a state's is this one. */
 #include "rv.h"
 
+#ifndef RV_INTERP
 uint8_t g_rv_mem[RV_CODE_BYTES] __attribute__((aligned(4096)));
 uint32_t g_rv_map[RV_WORDS];
+#endif
 /* (guest RAM, the other such: rv_syms_us.S) */

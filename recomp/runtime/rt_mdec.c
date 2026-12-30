@@ -2,6 +2,8 @@
  * movie's variable-length codes itself (libpress DecDCTvlc) and hands the
  * MDEC the run-length coefficients of a frame through DMA0; DMA1 takes the
  * macroblocks back out as 15- or 24-bit pixels (or 4/8-bit grey blocks).
+ * The game's movies do not come this way any more: their player (rt_movie.c)
+ * takes the native decoder at the end of this file.
  *
  * A decode command's words are copied in as DMA0 delivers them; the
  * macroblocks are decoded only as DMA1 (or a read of the data port) asks
@@ -16,7 +18,9 @@
 #include "rt_platform.h"
 
 /* the compressed words of the decode command in progress */
-#define IN_WORDS (32 * 1024u) /* the most a frame of the movies needs (rt_movie.c) */
+#ifndef IN_WORDS /* (0: none, where memory is short. The movies' player does without: the end of this file) */
+#define IN_WORDS (32 * 1024u)
+#endif
 static uint32_t* in_buf;
 static uint32_t in_len, in_need, in_pos; /* words held, still to come, read */
 
@@ -52,7 +56,7 @@ uint32_t mdec_mem_bytes(int* count) {
 }
 
 void mdec_reset(void) {
-    if (!in_buf) in_buf = (uint32_t*)plat_alloc(IN_WORDS * 4);
+    if (!in_buf && IN_WORDS) in_buf = (uint32_t*)plat_alloc(IN_WORDS * 4);
     in_len = in_need = in_pos = 0;
     cmd = 0;
     cmd_kind = 0;
@@ -77,6 +81,7 @@ static inline uint16_t in_half(void) {
     in_pos++;
     return h;
 }
+static inline int clamp8s(int v) { return v < -128 ? -128 : v > 127 ? 127 : v; }
 static inline int s10(uint32_t v) { return (int)((v & 0x3FF) ^ 0x200) - 0x200; }
 
 /* The usual scale table is the orthonormal DCT's (a(z) cos((2x+1) z pi/16),
@@ -112,8 +117,8 @@ static int scale_standard(void) {
 #define F3072 25172
 #define DESC(x, n) (((x) + (1 << ((n) - 1))) >> (n))
 
-/* c: coefficients row-major (row = vertical frequency); out: -128..127 */
-static void idct_fast(const int32_t* c, int16_t* out) {
+/* c: coefficients row-major (row = vertical frequency); out: -128..127, the rows whose bits are set */
+static void idct_fast(const int32_t* c, int16_t* out, unsigned rows) {
     int32_t ws[64];
     for (int col = 0; col < 8; col++) {
         const int32_t* in = c + col;
@@ -161,6 +166,7 @@ static void idct_fast(const int32_t* c, int16_t* out) {
         w[32] = DESC(t13 - tmp0, FIXB - P1B);
     }
     for (int row = 0; row < 8; row++) {
+        if (!(rows >> row & 1)) continue;
         const int32_t* w = ws + row * 8;
         int16_t* o = out + row * 8;
         int32_t v[8];
@@ -208,40 +214,22 @@ static void idct_fast(const int32_t* c, int16_t* out) {
     }
 }
 
-/* one 8x8 block: run-length to coefficients, then the IDCT. The products
- * fit in 32 bits (coefficients within +-0x400, the table's 16 bits, eight
+/* An 8x8 block's IDCT, of `nnz` coefficients: the rows whose bits are set in
+ * `out_rows`. The products fit in 32 bits (coefficients within +-0x400, the table's 16 bits, eight
  * of them); the first pass visits only the coefficients there are (a block
  * has a handful), the second only over the rows the first filled. */
-static int rl_block(int16_t* blk, const uint8_t* qt) {
-    int32_t cv[64]; /* the coefficients there are: values and positions (k only grows: no repeats) */
-    uint8_t nz[64];
-    int nnz = 0;
-    uint16_t n;
-    do {
-        if ((in_pos >> 1) >= in_len) return 0;
-        n = in_half();
-    } while (n == 0xFE00); /* padding */
-    const int q = n >> 10;
-    int k = 0;
-    int val = q ? s10(n) * qt[0] : s10(n) * 2;
-    for (;;) {
-        if (val < -0x400) val = -0x400;
-        if (val > 0x3FF) val = 0x3FF;
-        if (val) {
-            cv[nnz] = val;
-            nz[nnz++] = (uint8_t)(q ? zagzig[k] : k);
-        }
-        n = in_half();
-        k += (n >> 10) + 1;
-        if (k > 63) break;
-        val = q ? (s10(n) * qt[k] * q + 4) / 8 : s10(n) * 2;
-    }
+static void block_out(const int32_t* cv, const uint8_t* nz, int nnz, int16_t* blk, unsigned out_rows) {
     if (scale_is_std && nnz > 2) {
         int32_t c[64];
         memset(c, 0, sizeof c);
         for (int i = 0; i < nnz; i++) c[nz[i]] = cv[i];
-        idct_fast(c, blk);
-        return 1;
+        idct_fast(c, blk, out_rows);
+        return;
+    }
+    if (nnz <= 1 && (!nnz || !nz[0])) { /* of one colour */
+        const int a = nnz ? (cv[0] * scale[0] + 0x8000) >> 16 : 0, v = clamp8s((a * scale[0] + 0x8000) >> 16);
+        for (int i = 0; i < 64; i++) blk[i] = (int16_t)v;
+        return;
     }
     /* t[x + 8y] = sum_z c[y + 8z] * scale[x + 8z]: only the rows y with a
      * coefficient in them */
@@ -267,6 +255,7 @@ static int rl_block(int16_t* blk, const uint8_t* qt) {
     }
     /* out[x + 8y] = sum_z t[y + 8z] * scale[x + 8z], z over those rows */
     for (int y = 0; y < 8; y++) {
+        if (!(out_rows >> y & 1)) continue;
         int32_t s8[8] = {0, 0, 0, 0, 0, 0, 0, 0};
         for (int j = 0; j < nr; j++) {
             const int z = rl[j];
@@ -280,10 +269,44 @@ static int rl_block(int16_t* blk, const uint8_t* qt) {
             blk[x + y * 8] = (int16_t)(v < -128 ? -128 : v > 127 ? 127 : v);
         }
     }
+}
+
+/* one block of a decode command: run-length to coefficients, then the IDCT */
+static int rl_block(int16_t* blk, const uint8_t* qt) {
+    int32_t cv[64]; /* the coefficients there are: values and positions (k only grows: no repeats) */
+    uint8_t nz[64];
+    int nnz = 0;
+    uint16_t n;
+    do {
+        if ((in_pos >> 1) >= in_len) return 0;
+        n = in_half();
+    } while (n == 0xFE00); /* padding */
+    const int q = n >> 10;
+    int k = 0;
+    int val = q ? s10(n) * qt[0] : s10(n) * 2;
+    for (;;) {
+        if (val < -0x400) val = -0x400;
+        if (val > 0x3FF) val = 0x3FF;
+        if (val) {
+            cv[nnz] = val;
+            nz[nnz++] = (uint8_t)(q ? zagzig[k] : k);
+        }
+        n = in_half();
+        k += (n >> 10) + 1;
+        if (k > 63) break;
+        val = q ? (s10(n) * qt[k] * q + 4) / 8 : s10(n) * 2;
+    }
+    block_out(cv, nz, nnz, blk, 0xFF);
     return 1;
 }
 
-static inline int clamp8s(int v) { return v < -128 ? -128 : v > 127 ? 127 : v; }
+/* a colour's five bits, (clamp(v, -128, 127) + 128) >> 3, at v + C5_MID: the luma and what the chroma adds, which is up to
+ * 227 for blue */
+#define C5_MID 384
+static uint8_t c5[2 * C5_MID];
+static void c5_table(void) {
+    if (!c5[2 * C5_MID - 1]) for (int v = -C5_MID; v < C5_MID; v++) c5[v + C5_MID] = (uint8_t)((clamp8s(v) + 128) >> 3);
+}
 
 /* the next macroblock into out_mb; 0 when the input is used up */
 static int decode_mb(void) {
@@ -314,8 +337,7 @@ static int decode_mb(void) {
     uint8_t* o8 = (uint8_t*)out_mb;
     uint16_t* o16 = (uint16_t*)out_mb;
     if (d == 3 && !sgn) { /* 15-bit, unsigned (the movies): the chroma once per 2x2, clamps from a table */
-        static uint8_t c5[640]; /* (clamp(v, -128, 127) + 128) >> 3, at v + 320 */
-        if (!c5[639]) for (int v = -320; v < 320; v++) c5[v + 320] = (uint8_t)((clamp8s(v) + 128) >> 3);
+        c5_table();
         const uint16_t top = (uint16_t)(b15 << 15);
         for (int by = 0; by < 2; by++)
             for (int bx = 0; bx < 2; bx++) {
@@ -324,8 +346,8 @@ static int decode_mb(void) {
                     for (int cx = 0; cx < 4; cx++) {
                         const int ci = (bx * 4 + cx) + (by * 4 + cy) * 8;
                         const int R = cr[ci], B = cb[ci];
-                        const int r = ((1436 * R) >> 10) + 320, g = ((-352 * B - 731 * R) >> 10) + 320,
-                                  b = ((1815 * B) >> 10) + 320;
+                        const int r = ((1436 * R) >> 10) + C5_MID, g = ((-352 * B - 731 * R) >> 10) + C5_MID,
+                                  b = ((1815 * B) >> 10) + C5_MID;
                         for (int dy = 0; dy < 2; dy++) {
                             const int16_t* yr = &Yb[(cy * 2 + dy) * 8 + cx * 2];
                             uint16_t* o = &o16[(by * 8 + cy * 2 + dy) * 16 + bx * 8 + cx * 2];
@@ -396,7 +418,7 @@ static void command_done(void) {
 static void param_word(uint32_t v) {
     switch (cmd_kind) {
     case 1:
-        if (in_len < IN_WORDS) in_buf[in_len++] = v;
+        if (in_len < IN_WORDS && in_buf) in_buf[in_len++] = v;
         if (--in_need == 0) {
             in_pos = 0;
             out_len = out_pos = 0;
@@ -541,20 +563,196 @@ int mdec_dma_out(uint32_t addr, uint32_t words) {
 }
 
 /* ---- the native movie player (rt_movie.c) ----
- * A frame's decode command and its words, as the game's VLC decoder left
- * them, in as 15-bit pixels with the tables the game uploaded; then the
- * macroblocks out one at a time (16x16, row-major). The MDEC's own state
- * is the player's meanwhile. */
-void mdec_native_begin(const uint32_t* words, uint32_t n) {
-    cmd_kind = 0;
-    in_need = 0;
-    xin.on = xout.on = 0;
-    for (uint32_t i = 0; i < n; i++)
-        mdec_word(i == 0 ? (words[0] & ~0x1E000000u) | 0x18000000u : words[i]); /* 15-bit, unsigned, bit 15 0 */
+ * A frame's bitstream straight to pixels: 8x8 blocks of variable-length codes
+ * (psx-spx, "MDEC", the .BS versions 2 and 3; the codes are MPEG-1's, ISO
+ * 11172-2, table B.14), with the quantization and scale tables the player has
+ * uploaded. The macroblocks come one at a time, column by column; of each only
+ * the rows that are shown. */
+typedef struct { uint8_t code, len, run, level; } Code; /* (the longest have no more than 5 bits after their zeros; no sign) */
+static const Code codes[111] = {
+    {0x03, 2, 0, 1}, {0x03, 3, 1, 1}, {0x04, 4, 0, 2}, {0x05, 4, 2, 1}, {0x05, 5, 0, 3}, {0x07, 5, 3, 1}, {0x06, 5, 4, 1},
+    {0x06, 6, 1, 2}, {0x07, 6, 5, 1}, {0x05, 6, 6, 1}, {0x04, 6, 7, 1}, {0x06, 7, 0, 4}, {0x04, 7, 2, 2}, {0x07, 7, 8, 1},
+    {0x05, 7, 9, 1}, {0x26, 8, 0, 5}, {0x21, 8, 0, 6}, {0x25, 8, 1, 3}, {0x24, 8, 3, 2}, {0x27, 8, 10, 1}, {0x23, 8, 11, 1},
+    {0x22, 8, 12, 1}, {0x20, 8, 13, 1}, {0x0A, 10, 0, 7}, {0x0C, 10, 1, 4}, {0x0B, 10, 2, 3}, {0x0F, 10, 4, 2}, {0x09, 10, 5, 2},
+    {0x0E, 10, 14, 1}, {0x0D, 10, 15, 1}, {0x08, 10, 16, 1}, {0x1D, 12, 0, 8}, {0x18, 12, 0, 9}, {0x13, 12, 0, 10}, {0x10, 12, 0, 11},
+    {0x1B, 12, 1, 5}, {0x14, 12, 2, 4}, {0x1C, 12, 3, 3}, {0x12, 12, 4, 3}, {0x1E, 12, 6, 2}, {0x15, 12, 7, 2}, {0x11, 12, 8, 2},
+    {0x1F, 12, 17, 1}, {0x1A, 12, 18, 1}, {0x19, 12, 19, 1}, {0x17, 12, 20, 1}, {0x16, 12, 21, 1}, {0x1A, 13, 0, 12}, {0x19, 13, 0, 13},
+    {0x18, 13, 0, 14}, {0x17, 13, 0, 15}, {0x16, 13, 1, 6}, {0x15, 13, 1, 7}, {0x14, 13, 2, 5}, {0x13, 13, 3, 4}, {0x12, 13, 5, 3},
+    {0x11, 13, 9, 2}, {0x10, 13, 10, 2}, {0x1F, 13, 22, 1}, {0x1E, 13, 23, 1}, {0x1D, 13, 24, 1}, {0x1C, 13, 25, 1}, {0x1B, 13, 26, 1},
+    {0x1F, 14, 0, 16}, {0x1E, 14, 0, 17}, {0x1D, 14, 0, 18}, {0x1C, 14, 0, 19}, {0x1B, 14, 0, 20}, {0x1A, 14, 0, 21}, {0x19, 14, 0, 22},
+    {0x18, 14, 0, 23}, {0x17, 14, 0, 24}, {0x16, 14, 0, 25}, {0x15, 14, 0, 26}, {0x14, 14, 0, 27}, {0x13, 14, 0, 28}, {0x12, 14, 0, 29},
+    {0x11, 14, 0, 30}, {0x10, 14, 0, 31}, {0x18, 15, 0, 32}, {0x17, 15, 0, 33}, {0x16, 15, 0, 34}, {0x15, 15, 0, 35}, {0x14, 15, 0, 36},
+    {0x13, 15, 0, 37}, {0x12, 15, 0, 38}, {0x11, 15, 0, 39}, {0x10, 15, 0, 40}, {0x1F, 15, 1, 8}, {0x1E, 15, 1, 9}, {0x1D, 15, 1, 10},
+    {0x1C, 15, 1, 11}, {0x1B, 15, 1, 12}, {0x1A, 15, 1, 13}, {0x19, 15, 1, 14}, {0x13, 16, 1, 15}, {0x12, 16, 1, 16}, {0x11, 16, 1, 17},
+    {0x10, 16, 1, 18}, {0x14, 16, 6, 3}, {0x1A, 16, 11, 2}, {0x19, 16, 12, 2}, {0x18, 16, 13, 2}, {0x17, 16, 14, 2}, {0x16, 16, 15, 2},
+    {0x15, 16, 16, 2}, {0x1F, 16, 27, 1}, {0x1E, 16, 28, 1}, {0x1D, 16, 29, 1}, {0x1C, 16, 30, 1}, {0x1B, 16, 31, 1},
+};
+/* by the next 9 bits, a code of up to 8 and its sign: level << 16 | run << 8 | length. The end of a block is a run past
+ * its last coefficient; length 0: a longer code, or a value as it is */
+#define RUN_END 64
+static int32_t vlc_short[512];
+static uint8_t vlc_long[1024]; /* by bits 6 to 15, the first six being 0: its place in codes + 1 */
+static uint8_t dc_len[2][256]; /* version 3: chroma, luma: length << 4 | the size of the difference; 0: the frame's end */
+
+static struct {
+    const uint16_t *at, *end;
+    uint32_t win; /* the next bits, from the top */
+    int left;     /* how many */
+    int v3, dc[3];
+    int32_t mul[2][64]; /* chroma, luma: the table times the frame's scale */
+} bs;
+
+static void vlc_tables(void) {
+    static const uint8_t dc_codes[2][9][2] = {
+        {{2, 0}, {2, 1}, {2, 2}, {3, 6}, {4, 14}, {5, 30}, {6, 62}, {7, 126}, {8, 254}},
+        {{3, 4}, {2, 0}, {2, 1}, {3, 5}, {3, 6}, {4, 14}, {5, 30}, {6, 62}, {7, 126}}};
+    if (vlc_short[511]) return;
+    for (int i = 0; i < 128; i++) vlc_short[256 + i] = RUN_END << 8 | 2; /* 10 */
+    for (int c = 0; c < 111; c++) {
+        const Code* k = &codes[c];
+        if (k->len > 8) {
+            const int free_bits = 16 - k->len;
+            for (int i = 0; i < 1 << free_bits; i++) vlc_long[(k->code << free_bits | i) & 1023] = (uint8_t)(c + 1);
+            continue;
+        }
+        const int free_bits = 8 - k->len;
+        for (int neg = 0; neg < 2; neg++)
+            for (int i = 0; i < 1 << free_bits; i++)
+                vlc_short[(k->code << 1 | neg) << free_bits | i] =
+                    (int32_t)((uint32_t)(neg ? -k->level : k->level) << 16) | k->run << 8 | (k->len + 1);
+    }
+    for (int t = 0; t < 2; t++)
+        for (int size = 0; size < 9; size++) {
+            const int len = dc_codes[t][size][0], free_bits = 8 - len;
+            for (int i = 0; i < 1 << free_bits; i++)
+                dc_len[t][dc_codes[t][size][1] << free_bits | i] = (uint8_t)(len << 4 | size);
+        }
 }
-int mdec_native_mb(uint16_t* px) {
-    if (cmd_kind != 1 || in_need || !decode_mb()) return 0;
-    memcpy(px, out_mb, 512);
-    out_len = out_pos = 0;
+
+/* 0: not a frame of the kinds there are */
+int mdec_native_begin(const uint16_t* data, uint32_t bytes) {
+    const int q = data[2], version = data[3];
+    if (bytes < 10 || data[1] != 0x3800 || q < 1 || q > 63 || version < 2 || version > 3) return 0;
+    vlc_tables();
+    c5_table();
+    bs.at = data + 4;
+    bs.end = data + bytes / 2;
+    bs.win = 0;
+    bs.left = 0;
+    bs.v3 = version == 3;
+    bs.dc[0] = bs.dc[1] = bs.dc[2] = 0;
+    for (int k = 0; k < 64; k++) {
+        bs.mul[0][k] = k ? qt_uv[k] * q : qt_uv[0] * 8; /* (the first is not scaled) */
+        bs.mul[1][k] = k ? qt_y[k] * q : qt_y[0] * 8;
+    }
+    return 1;
+}
+
+/* the next block's coefficients (dequantized) and their places; -1: the frame's end, or no code */
+static int vlc_block(int kind, int32_t* cv, uint8_t* nz) {
+    const int32_t* const mul = bs.mul[kind == 2];
+    const uint16_t* at = bs.at;
+    uint32_t win = bs.win;
+    int left = bs.left, k = 0, n = 0, level;
+/* (17 bits at least, the longest code with its sign: that is two halfwords if nothing is left) */
+#define FILL() while (left <= 16) { win |= (uint32_t)(at < bs.end ? *at++ : 0) << (16 - left); left += 16; }
+#define DROP(b) (win <<= (b), left -= (b))
+    FILL();
+    if (bs.v3) { /* the difference to the last one of its kind, in fours */
+        const int e = dc_len[kind == 2][win >> 24], len = e >> 4, size = e & 15;
+        if (!e) return -1;
+        DROP(len);
+        if (size) {
+            const int d = (int)(win >> (32 - size));
+            bs.dc[kind] += (d >> (size - 1) ? d : d - (1 << size) + 1) * 4;
+            DROP(size);
+        }
+        level = s10((uint32_t)bs.dc[kind]);
+    } else {
+        level = s10(win >> 22);
+        if (level == 0x1FF) return -1;
+        DROP(10);
+    }
+    for (;;) {
+        const int p = level * mul[k];
+        const int val = (k ? p + 4 : p) / 8;
+        if (val) {
+            cv[n] = val < -0x400 ? -0x400 : val > 0x3FF ? 0x3FF : val;
+            nz[n++] = zagzig[k];
+        }
+        FILL();
+        const int32_t e = vlc_short[win >> 23];
+        int len = e & 0xFF, run = e >> 8 & 0xFF;
+        level = e >> 16;
+        if (!len) {
+            if (win >> 26) { /* 000001: the run and the level as they are */
+                DROP(6);
+                FILL();
+                run = (int)(win >> 26);
+                level = s10(win >> 16);
+                len = 16;
+            } else {
+                const int c = vlc_long[win >> 16 & 1023];
+                if (!c) return -1;
+                len = codes[c - 1].len;
+                run = codes[c - 1].run;
+                level = win >> (31 - len) & 1 ? -codes[c - 1].level : codes[c - 1].level;
+                len++;
+            }
+        }
+        DROP(len);
+        k += run + 1;
+        if (k > 63) break;
+    }
+    bs.at = at;
+    bs.win = win;
+    bs.left = left;
+    return n;
+}
+
+/* The next macroblock: the rows whose bits are set in `rows`, one after the other, as 15-bit pixels (0: it is only passed
+ * over). Returns 0 when there is none */
+int mdec_native_mb(uint16_t* px, unsigned rows) {
+    int16_t blk[6][64];
+    const unsigned need[6] = {0, 0, rows & 0xFF, rows & 0xFF, rows >> 8, rows >> 8};
+    unsigned chroma = 0;
+    for (int y = 0; y < 16; y++)
+        if (rows >> y & 1) chroma |= 1u << (y >> 1);
+    for (int b = 0; b < 6; b++) {
+        int32_t cv[64];
+        uint8_t nz[64];
+        const int n = vlc_block(b < 2 ? b : 2, cv, nz);
+        if (n < 0) {
+            bs.at = bs.end; /* (nothing more of this frame) */
+            bs.win = 0;
+            bs.left = 0;
+            return 0;
+        }
+        const unsigned r = b < 2 ? chroma : need[b];
+        if (r) block_out(cv, nz, n, blk[b], r);
+    }
+    int16_t cr[8], cg[8], cb[8]; /* what the chroma adds, at its place in c5 */
+    int have = -1;
+    for (int y = 0; y < 16; y++) {
+        if (!(rows >> y & 1)) continue;
+        if (have != y >> 1) {
+            have = y >> 1;
+            const int16_t *R = &blk[0][have * 8], *B = &blk[1][have * 8];
+            for (int x = 0; x < 8; x++) {
+                cr[x] = (int16_t)(((1436 * R[x]) >> 10) + C5_MID);
+                cg[x] = (int16_t)(((-352 * B[x] - 731 * R[x]) >> 10) + C5_MID);
+                cb[x] = (int16_t)(((1815 * B[x]) >> 10) + C5_MID);
+            }
+        }
+        for (int half = 0; half < 2; half++) {
+            const int16_t* Y = &blk[2 + (y >> 3) * 2 + half][(y & 7) * 8];
+            for (int x = 0; x < 4; x++, px += 2, Y += 2) {
+                const uint8_t *r = &c5[cr[half * 4 + x]], *g = &c5[cg[half * 4 + x]], *b = &c5[cb[half * 4 + x]];
+                const int a = Y[0], c = Y[1];
+                px[0] = (uint16_t)(r[a] | g[a] << 5 | b[a] << 10);
+                px[1] = (uint16_t)(r[c] | g[c] << 5 | b[c] << 10);
+            }
+        }
+    }
     return 1;
 }

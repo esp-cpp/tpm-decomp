@@ -378,6 +378,8 @@ static void rt_throttle(void) {
 }
 
 static volatile int exit_requested, pause_requested;
+static int booted;
+int rt_booted(void) { return __atomic_load_n(&booted, __ATOMIC_ACQUIRE); }
 static RtJmpBuf boot_jbuf;
 #define boot_jb (boot_jbuf.jb)
 void rt_request_exit(void) { exit_requested = 1; }
@@ -508,6 +510,8 @@ void rt_boot(const uint8_t* exe, uint32_t size) {
 #ifdef RT_RV
     rv_boot();
 #endif
+    gpu_alloc_front(); /* (it can do without) */
+    __atomic_store_n(&booted, 1, __ATOMIC_RELEASE);
     rt_bios_init();
     memset(&g_cpu, 0, sizeof g_cpu);
     g_cpu.r[28] = RT_PTR(gp0);

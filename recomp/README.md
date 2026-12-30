@@ -99,8 +99,9 @@ what the desktop runs.
 - **Movies**: the overlay streams STR files through libcd's ring, which
   holds one frame: the game only keeps up at the hardware's exact pace. So
   its play function is replaced: the movie's sectors are read at double
-  speed in emulated time, each frame goes through the game's own (recompiled)
-  VLC decoder and the MDEC's decoding (`rt_mdec.c`) into VRAM, and the XA
+  speed in emulated time, each frame is decoded natively (`rt_mdec.c`: its
+  variable-length codes, the MDEC's tables and IDCT, only the lines that are
+  shown) into VRAM, and the XA
   audio sectors are decoded into the SPU's CD input. Start or Cross skips;
   `RT_MOVIES=0` (or `rt_set_movies(0)`) skips them all, as the overlay's
   absence (no `--disc`) does.
@@ -150,6 +151,30 @@ save states hold; RAM is a part of its own in them, and `rt_code_id()` tells
 one translation from another. `g_ram` has to be in the first 4 MB of a 16 MB
 stretch, the statics in the first 8 (it is checked at the start).
 
+## The interpreter (`rv/rv_in.c`)
+
+For a processor that the translator has no code for, or that has no room for its
+result (1 MB with the tables), as the ESP32-S3: the build with `RV_INTERP`. The
+game's functions are C there as well, and the 93 KB that are left, Sony's
+libraries and the start, are interpreted. They take 3 to 4 % of the time.
+
+It is the translated game's model in all else: the game's pointers are the
+host's, and time passes at the same places, so a run is the same, frame by
+frame (`rv/bench/build.sh in` builds it for QEMU).
+
+- **The copy**: what is interpreted is copied out of guest RAM at the start, with
+  addresses made the host's and calls already looked up.
+- **C to the libraries**: a function's first two words in guest RAM are for the C
+  that calls it. On RISC-V they are a jump. An ESP32-S3 cannot run code from
+  data memory, so each name is a small stub (`rv_syms_us.S`), and a call through
+  a pointer looks where it leads (`rv_in_calls.h`, a macro in the place of the
+  instruction).
+- **Guest RAM** has to be in the first 4 MB of 16. The ESP32-S3's heap is not, so
+  the platform has the MMU show it there: at `0x3D000000`
+  (`emu::sdk::memory::map_at`).
+- **Division by 0** is an exception on an ESP32-S3. The game does it now and then,
+  and goes on with what comes out: `rv_in_calls.h` gives what the ESP32-P4 does.
+
 ## Decompiled functions in the translated game
 
 `native.us.txt` lists functions of `src/` that run in place of the translated
@@ -184,15 +209,15 @@ to write to. It tells which blocks of the original were never compared.
 | `rt_core.c` | dispatch, traps, COP0, interrupt delivery (`HookEntryInt` / `ReturnFromException`), the clock, boot |
 | `rt_bios.c` | the A0/B0/C0 calls: C library, heap, kernel events, printf |
 | `rt_hw.c` | I/O space: interrupt controller, DMA, root counters, SPU (psyz's register-level emulator), SIO stand-in |
-| `rt_mdec.c` | the MDEC: commands, tables, run-length decoding, IDCT, YUV to 15/24-bit macroblocks, DMA0/1 |
+| `rt_mdec.c` | the MDEC: commands, tables, run-length decoding, IDCT, YUV to 15/24-bit macroblocks, DMA0/1; the movies' own decoder, from the bitstream to pixels |
 | `rt_movie.c` | the movies natively (above), XA-ADPCM decoding into the SPU's CD input |
 | `rt_gpu.c` | GP0/GP1 ports, VRAM transfers, display state, in front of psyz's software rasterizer |
 | `rt_cdrom.c` | the CD-ROM controller over a raw `.bin` (commands, INT1-5, data FIFO, XA audio sectors skipped) |
 | `rt_hle.c` | the native replacements, and the pad buffers filled every vblank |
 | `rt_platform.h` | what a platform provides (sectors, vblank, pads, audio, time, memory) and gets |
 
-The platforms: `host/main.c` (headless desktop runner) and tab5-emu's
-`components/tpm` (the M5Stack Tab5).
+The platforms: `host/main.c` (headless desktop runner) and [../sdk](../sdk/README.md)
+(the core for the M5Stack Tab5 and the ESP32-S3-BOX).
 
 ## The desktop runner
 

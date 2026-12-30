@@ -63,6 +63,34 @@ void hle_VSync(void) {
     o_80060D38();
 }
 
+/* ---- loops that only wait ----
+ * Time goes on in them as it does in the original's (an edge of the loop each, rt_poll()): the run is the same, for a
+ * fraction of the instructions. (Interpreted they were more than half of all that is.) */
+static int edge(void) {
+    if (--g_cpu.budget < 0) rt_poll();
+    return 1;
+}
+/* VSync's: until there have been A0 vblanks. After a while the original has had enough, and says so */
+void o_80060EB0(void);
+void hle_v_wait(void) {
+    const uint32_t count = RT_PTR(0x8007D164u);
+    const int32_t until = (int32_t)A0;
+    uint32_t left = A1 << 15;
+    while ((int32_t)LW(count) < until) {
+        if (!left--) {
+            A1 = 0;
+            o_80060EB0();
+            return;
+        }
+        if ((int32_t)LW(count) >= until) return;
+        edge();
+    }
+}
+/* and one that counts to 60 */
+void hle_delay(void) {
+    for (int i = 0; i < 60; i++) edge();
+}
+
 /* ---- libgpu: DrawSync(0) ----
  * All that was sent is drawn, for the game: it may use the memory of its
  * lists for something else (a saved game is packed where the last picture's

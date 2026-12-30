@@ -1,5 +1,14 @@
 /* Private interfaces between the runtime's pieces. */
 #pragma once
+/* Words that two tasks share are loaded and stored with the __atomic_ functions of GCC. For an ESP32-S3 those are calls that
+ * take a lock (its compare-and-swap does not work on PSRAM, so ESP-IDF has GCC make no instructions of them), some hundred
+ * cycles each, and the lists' walker does a load for each packet. Loading and storing a word is atomic by itself there,
+ * and MEMW keeps the order. The others (an exchange, an addition) stay as they are: with a lock they are seldom enough,
+ * and it also works together with these. */
+#if defined(__XTENSA__) && defined(ESP_PLATFORM)
+#define __atomic_load_n(p, order) ({ const __typeof__(*(p)) v_ = *(const volatile __typeof__(*(p))*)(p); __asm__ volatile("memw" : : : "memory"); v_; })
+#define __atomic_store_n(p, v, order) do { __asm__ volatile("memw" : : : "memory"); *(volatile __typeof__(*(p))*)(p) = (v); __asm__ volatile("memw" : : : "memory"); } while (0)
+#endif
 #include <stdint.h>
 #include <stdio.h>
 
@@ -77,8 +86,8 @@ uint32_t mdec_read(uint32_t reg);
 /* each 1 when done now, 0 when it waits (hw_dma_finish completes it) */
 int mdec_dma_in(uint32_t addr, uint32_t words);
 int mdec_dma_out(uint32_t addr, uint32_t words);
-void mdec_native_begin(const uint32_t* words, uint32_t n);
-int mdec_native_mb(uint16_t* px);
+int mdec_native_begin(const uint16_t* bs, uint32_t bytes);
+int mdec_native_mb(uint16_t* px, unsigned rows);
 
 /* rt_movie.c */
 void xa_reset(void);
