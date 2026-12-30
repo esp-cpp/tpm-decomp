@@ -417,7 +417,6 @@ void hw_reset(void) {
     gpu_reset();
     cd_reset();
     mdec_reset();
-    gpu_alloc_front(); /* (it can do without) */
 }
 
 /* VSync(-1) twice in a row with no vblank and almost no time between, from

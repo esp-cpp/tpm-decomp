@@ -39,3 +39,6 @@
 # libgpu's DrawSync: after it the game writes over the lists it has sent; the
 # wrapper sees to it that they have been read
 0x80061934 DrawSync wrap
+# loops that only wait (rt_hle.c): VSync's for the count of vblanks, and one of libspu's or libcd's that takes some time
+0x80060EB0 v_wait wrap
+0x8006F338 delay

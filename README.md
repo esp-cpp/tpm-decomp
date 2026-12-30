@@ -11,16 +11,19 @@ Two goals, in this order:
 2. a **native port** of that C, built against
    [psyz](https://github.com/Xeeynamo/psyz) (a PlayStation SDK
    reimplementation with a software GPU) for the M5Stack Tab5 (ESP32-P4) in
-   [tab5-emu](https://github.com/esp-cpp/tab5-emu), the way its Metal Gear
+   [tab5-emu](https://github.com/esp-cpp/tab5-emu) and the ESP32-S3-BOX in
+   [esp-box-emu](https://github.com/esp-cpp/esp-box-emu), the way their Metal Gear
    Solid port runs [mgs_reversing](https://github.com/FoxdieTeam/mgs_reversing).
 
-**The game runs** (natively, on the desktop and the Tab5) by translating the
-whole executable mechanically: see [recomp/](recomp/README.md). On the
-desktop it becomes C, at build time, from your own copy of `SLUS_008.84`; that
+**The game runs**, natively, on the desktop, the Tab5 and the ESP32-S3-BOX. Its own
+functions are C. What is left of the executable, Sony's libraries, comes from
+your copy of the game, in one of three ways: see [recomp/](recomp/README.md).
+On the desktop all of the executable becomes C, at build time, from `SLUS_008.84`; that
 C is the game's code in another form and is never committed or distributed.
 On the Tab5 the program translates the executable on your own disc image to
-RISC-V machine code each time it starts, so it has nothing of the game in it
-and can be shared; you need the disc. Either is a stopgap: the aim is the
+RISC-V machine code each time it starts, and on the box it interprets the
+libraries, so there is nothing of the game in either program
+and it can be shared; you need the disc. All of them are stopgaps: the aim is the
 matching decompilation below, which can replace the translated code one
 function at a time until the port builds entirely from hand-written source.
 Contributions are very welcome.
@@ -33,7 +36,10 @@ https://github.com/user-attachments/assets/a1001e13-553d-4048-aa23-dba5409316e3
 
 On the M5Stack Tab5 (ESP32-P4, two 360 MHz RISC-V cores) it draws 25 to
 30 frames a second in the levels against the game's 30, with sound, music, speech, the
-full-motion movies (MDEC + XA) and save states. The
+full-motion movies and save states. On the ESP32-S3-BOX (two 240 MHz Xtensa
+cores, 8 MB of PSRAM) it has all of that, too, with 20 to 29 drawn frames a
+second in most levels. Either is one file for the SD card, `tpm.core`: see
+[sdk/](sdk/README.md). The
 decompilation below continues alongside it; decompiled functions can replace
 translated ones one at a time.
 

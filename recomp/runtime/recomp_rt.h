@@ -133,8 +133,13 @@ void rt_site(uint32_t pc, uint32_t a);
 #define RT_U2 uint16_t
 #define RT_U1 uint8_t
 /* (the runtime's and the interpreter's: any address the game may have, those of C's variables too) */
+#ifdef __XTENSA__
+#define RT_HOST_TOP(a) (((a) & 0x7FFFFFFFu) >> 26 == 15) /* an ESP32-S3's data: 0x3C000000... */
+#else
+#define RT_HOST_TOP(a) (((a) & 0x7FFFFFFFu) >> 27 == 9) /* 0x48000000... */
+#endif
 RT_ACCESS void* rt_at(uint32_t a) {
-    if (RT_LIKELY((a & 0x7FFFFFFFu) >> 27 == 9)) return (void*)(uintptr_t)(a & 0x7FFFFFFFu); /* 0x48000000... */
+    if (RT_LIKELY(RT_HOST_TOP(a))) return (void*)(uintptr_t)(a & 0x7FFFFFFFu);
     if ((a & 0x1FFFFFFFu) < 0x800000u) return g_ram + (a & (RAM_SIZE - 1));
     if ((a & 0x1FFFFC00u) == 0x1F800000u) return g_scratch + (a & 0x3FFu);
     return NULL;

@@ -1,4 +1,28 @@
 /* Made by tools/rv_syms.py: the game's names in the decompiled functions that run. Names and addresses only. */
+#if defined(RV_INTERP) && defined(__XTENSA__)
+/* An ESP32-S3: guest RAM is where the platform has put it (sdk/tpm_engine.cpp), and a function's name a stub for it
+ * (rv_in_xtensa.S) */
+    .globl g_ram
+    .set g_ram, 0x3D000000
+.macro VAR name, at
+    .globl \name
+    .set \name, g_ram + \at
+.endm
+    .section .text.in_stubs, "ax"
+.macro FUNC name, at
+    .align 4
+    .globl \name
+    .type \name, @function
+\name:
+    entry a1, 64
+    movi a8, g_ram + \at
+    movi a9, in_stub_common
+    jx a9
+.endm
+.macro HAND name, at
+    FUNC \name, \at
+.endm
+#else
 /* Guest RAM (a part of its own in a platform's save states). Its pointers are the host's: at a multiple of its size, in
  * the first 4 MB of 16, and the scratchpad (g_rv_page) in the first 8 of the same (rv.h) */
     .section .bss.g_ram, "aw", @nobits
@@ -13,6 +37,9 @@ g_ram:
     .globl \name
     .set \name, g_ram + \at
 .endm
+.macro FUNC name, at
+    VAR \name, \at
+.endm
 /* a hand-written function */
 .macro HAND name, at
     .section .text.\name, "ax"
@@ -24,11 +51,12 @@ g_ram:
     lw t0, %lo(g_rv_call)(t0)
     jr t0
 .endm
+#endif
 
-VAR AddPrim, 0x63ECC
-VAR CdIntToPos, 0x6465C
-VAR CdMix, 0x6457C
-VAR CdPosToInt, 0x64760
+FUNC AddPrim, 0x63ECC
+FUNC CdIntToPos, 0x6465C
+FUNC CdMix, 0x6457C
+FUNC CdPosToInt, 0x64760
 VAR D_8005251C, 0x5251C
 VAR D_80057060, 0x57060
 VAR D_80057248, 0x57248
@@ -595,96 +623,96 @@ VAR D_800BBCE4, 0xBBCE4
 VAR D_80160000, 0x160000
 VAR D_801FD800, 0x1FD800
 VAR D_801FF800, 0x1FF800
-VAR DsControl, 0x67DF4
-VAR DsSyncCallback, 0x67DA8
-VAR EnterCriticalSection, 0x60F48
-VAR ExitCriticalSection, 0x60D28
-VAR InitGeom, 0x67E7C
-VAR MemCardAccept, 0x682CC
-VAR MemCardClose, 0x686F0
-VAR MemCardCreateFile, 0x692EC
-VAR MemCardDeleteFile, 0x694F4
-VAR MemCardExist, 0x68090
-VAR MemCardFormat, 0x696B0
-VAR MemCardGetDirentry, 0x68F5C
-VAR MemCardInit, 0x67FB4
-VAR MemCardOpen, 0x68568
-VAR MemCardReadFile, 0x68B1C
-VAR MemCardStart, 0x68000
-VAR MemCardStop, 0x68050
-VAR MemCardSync, 0x691D0
-VAR MemCardUnformat, 0x6973C
-VAR MemCardWriteFile, 0x68D3C
-VAR PadInitDirect, 0x6044C
-VAR RotTransPers, 0x69934
-VAR SetDrawTPage, 0x69B94
-VAR SetGeomOffset, 0x616AC
-VAR SetGeomScreen, 0x6169C
-VAR SpuGetVoiceAttr, 0x65DF4
-VAR SpuInitMalloc, 0x650C8
-VAR SpuIsTransferCompleted, 0x669E4
-VAR SpuQuit, 0x67F34
-VAR SpuRead, 0x65698
-VAR SpuReserveReverbWorkArea, 0x65CD4
-VAR SpuSetCommonAttr, 0x656F8
-VAR SpuSetIRQ, 0x667F4
-VAR SpuSetIRQAddr, 0x669A4
-VAR SpuSetIRQCallback, 0x66934
-VAR SpuSetKey, 0x65A88
-VAR SpuSetReverb, 0x65D24
-VAR SpuSetReverbModeParam, 0x651B8
-VAR SpuSetTransferCallback, 0x66974
-VAR SpuSetTransferMode, 0x65128
-VAR SpuSetTransferStartAddr, 0x65158
-VAR SpuSetVoiceAttr, 0x661E4
+FUNC DsControl, 0x67DF4
+FUNC DsSyncCallback, 0x67DA8
+FUNC EnterCriticalSection, 0x60F48
+FUNC ExitCriticalSection, 0x60D28
+FUNC InitGeom, 0x67E7C
+FUNC MemCardAccept, 0x682CC
+FUNC MemCardClose, 0x686F0
+FUNC MemCardCreateFile, 0x692EC
+FUNC MemCardDeleteFile, 0x694F4
+FUNC MemCardExist, 0x68090
+FUNC MemCardFormat, 0x696B0
+FUNC MemCardGetDirentry, 0x68F5C
+FUNC MemCardInit, 0x67FB4
+FUNC MemCardOpen, 0x68568
+FUNC MemCardReadFile, 0x68B1C
+FUNC MemCardStart, 0x68000
+FUNC MemCardStop, 0x68050
+FUNC MemCardSync, 0x691D0
+FUNC MemCardUnformat, 0x6973C
+FUNC MemCardWriteFile, 0x68D3C
+FUNC PadInitDirect, 0x6044C
+FUNC RotTransPers, 0x69934
+FUNC SetDrawTPage, 0x69B94
+FUNC SetGeomOffset, 0x616AC
+FUNC SetGeomScreen, 0x6169C
+FUNC SpuGetVoiceAttr, 0x65DF4
+FUNC SpuInitMalloc, 0x650C8
+FUNC SpuIsTransferCompleted, 0x669E4
+FUNC SpuQuit, 0x67F34
+FUNC SpuRead, 0x65698
+FUNC SpuReserveReverbWorkArea, 0x65CD4
+FUNC SpuSetCommonAttr, 0x656F8
+FUNC SpuSetIRQ, 0x667F4
+FUNC SpuSetIRQAddr, 0x669A4
+FUNC SpuSetIRQCallback, 0x66934
+FUNC SpuSetKey, 0x65A88
+FUNC SpuSetReverb, 0x65D24
+FUNC SpuSetReverbModeParam, 0x651B8
+FUNC SpuSetTransferCallback, 0x66974
+FUNC SpuSetTransferMode, 0x65128
+FUNC SpuSetTransferStartAddr, 0x65158
+FUNC SpuSetVoiceAttr, 0x661E4
 HAND SquareRoot0, 0x69964
-VAR VSync, 0x60D38
-VAR func_80060ABC, 0x60ABC
-VAR func_80060ADC, 0x60ADC
-VAR func_80060AFC, 0x60AFC
-VAR func_80060BC8, 0x60BC8
-VAR func_80060C9C, 0x60C9C
-VAR func_80060CD4, 0x60CD4
-VAR func_80060F58, 0x60F58
-VAR func_80060FE8, 0x60FE8
-VAR func_8006104C, 0x6104C
-VAR func_800615D0, 0x615D0
-VAR func_8006166C, 0x6166C
-VAR func_800616CC, 0x616CC
-VAR func_80061840, 0x61840
-VAR func_8006189C, 0x6189C
-VAR func_80061934, 0x61934
-VAR func_80061AB8, 0x61AB8
-VAR func_80061B48, 0x61B48
-VAR func_80061BA8, 0x61BA8
-VAR func_80061C60, 0x61C60
-VAR func_80061D0C, 0x61D0C
-VAR func_80061D68, 0x61D68
-VAR func_80061DD8, 0x61DD8
-VAR func_80061E98, 0x61E98
-VAR func_80063C90, 0x63C90
-VAR func_80063F0C, 0x63F0C
-VAR func_80063F70, 0x63F70
-VAR func_80064024, 0x64024
-VAR func_80064060, 0x64060
-VAR func_80064410, 0x64410
-VAR func_8006456C, 0x6456C
-VAR func_8006459C, 0x6459C
-VAR func_8006461C, 0x6461C
-VAR func_8006463C, 0x6463C
-VAR func_80065C48, 0x65C48
-VAR func_80067174, 0x67174
-VAR func_800672B8, 0x672B8
-VAR func_800672D8, 0x672D8
-VAR func_80067B80, 0x67B80
-VAR func_80067F14, 0x67F14
+FUNC VSync, 0x60D38
+FUNC func_80060ABC, 0x60ABC
+FUNC func_80060ADC, 0x60ADC
+FUNC func_80060AFC, 0x60AFC
+FUNC func_80060BC8, 0x60BC8
+FUNC func_80060C9C, 0x60C9C
+FUNC func_80060CD4, 0x60CD4
+FUNC func_80060F58, 0x60F58
+FUNC func_80060FE8, 0x60FE8
+FUNC func_8006104C, 0x6104C
+FUNC func_800615D0, 0x615D0
+FUNC func_8006166C, 0x6166C
+FUNC func_800616CC, 0x616CC
+FUNC func_80061840, 0x61840
+FUNC func_8006189C, 0x6189C
+FUNC func_80061934, 0x61934
+FUNC func_80061AB8, 0x61AB8
+FUNC func_80061B48, 0x61B48
+FUNC func_80061BA8, 0x61BA8
+FUNC func_80061C60, 0x61C60
+FUNC func_80061D0C, 0x61D0C
+FUNC func_80061D68, 0x61D68
+FUNC func_80061DD8, 0x61DD8
+FUNC func_80061E98, 0x61E98
+FUNC func_80063C90, 0x63C90
+FUNC func_80063F0C, 0x63F0C
+FUNC func_80063F70, 0x63F70
+FUNC func_80064024, 0x64024
+FUNC func_80064060, 0x64060
+FUNC func_80064410, 0x64410
+FUNC func_8006456C, 0x6456C
+FUNC func_8006459C, 0x6459C
+FUNC func_8006461C, 0x6461C
+FUNC func_8006463C, 0x6463C
+FUNC func_80065C48, 0x65C48
+FUNC func_80067174, 0x67174
+FUNC func_800672B8, 0x672B8
+FUNC func_800672D8, 0x672D8
+FUNC func_80067B80, 0x67B80
+FUNC func_80067F14, 0x67F14
 HAND func_80083F00, 0x83F00
 VAR g_DiscFileSectors, 0x7793C
 VAR g_FileTable, 0x715A0
 VAR g_MovieTable, 0x776E8
 VAR g_StreamTable, 0x71FA8
 VAR g_StreamTable002, 0x771A8
-VAR rand, 0x67F04
-VAR ratan2, 0x699F4
-VAR srand, 0x60AAC
-VAR toupper, 0x67E64
+FUNC rand, 0x67F04
+FUNC ratan2, 0x699F4
+FUNC srand, 0x60AAC
+FUNC toupper, 0x67E64

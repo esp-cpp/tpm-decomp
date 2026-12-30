@@ -7,12 +7,20 @@
 
 #include "rt_internal.h"
 #include "rt_platform.h"
+#include "rv_in.h"
 
 RvPage g_rv_page __attribute__((aligned(4096)));
 RvSeg g_rv_seg[RV_SEGS];
 uint8_t *g_rv_lo, *g_rv_hi;
 void (*g_rv_enter)(const void* host);
+#ifndef RV_INTERP
 void (*g_rv_call)(void);
+#else
+#ifdef __riscv
+extern void in_call(void);
+void (*g_rv_call)(void) = in_call; /* (rv_syms_us.S) */
+#endif
+#endif
 
 /* ---- instructions ---- */
 int rv_info(uint32_t w, uint32_t* reads, uint32_t* writes) {
@@ -127,6 +135,7 @@ int rv_ptr_site(uint32_t pc) {
            listed(rv_marked_at, RV_MARKED_AT_N, pc) ? P_MARKED : listed(rv_mixed_at, RV_MIXED_AT_N, pc) ? P_MIXED : P_NONE;
 }
 
+#ifndef RV_INTERP
 /* ---- where the code is ---- */
 static const void* host_of(uint32_t t, int rg) { /* for code of region rg */
     if (t - CODE_FN(g_rv_lo) < (uint32_t)(g_rv_hi - g_rv_lo)) return (const void*)(uintptr_t)t; /* a $ra of the code's */
@@ -148,6 +157,7 @@ static int in_code(uint32_t t) {
     return 0;
 }
 int rv_ra_is(uint32_t guest) { return g_cpu.r[31] == CODE_FN(host_of(guest, 0)); }
+#endif
 
 const char* rt_name(uint32_t a) {
     static char buf[4][16];
@@ -156,6 +166,7 @@ const char* rt_name(uint32_t a) {
     snprintf(buf[k], sizeof buf[k], "%08X", (unsigned)a);
     return buf[k];
 }
+#ifndef RV_INTERP
 int rt_dispatch_known(uint32_t t) { return host_of(t, 0) != NULL; }
 void rt_dispatch(uint32_t t) {
     if (t == 0xA0 || t == 0xB0 || t == 0xC0) { rt_bios(t, g_cpu.r[9]); return; }
@@ -185,6 +196,7 @@ const void* rv_indirect(uint32_t t, int rg) {
     rt_fatal("jump to %08X: no code there (ra %08X)", (unsigned)t, (unsigned)g_cpu.r[31]);
 }
 
+#endif
 /* the replaced functions, and the originals some of those call */
 #define X(a, name, wrap) void hle_##name(void);
 RV_HLE(X)
@@ -216,17 +228,15 @@ RvHle g_rv_hle[] = {RV_HLE(X) RV_LIB(M) RV_NATIVE(Y)};
 #undef X
 #undef Y
 const unsigned g_rv_nhle = sizeof g_rv_hle / sizeof g_rv_hle[0];
+#ifndef RV_INTERP /* (rv_in.c has its own) */
 static void original(uint32_t a) {
     for (unsigned i = 0; i < g_rv_nhle; i++)
         if (g_rv_hle[i].addr == a) { g_rv_enter(g_rv_lo + g_rv_hle[i].orig); return; }
 }
 void o_8006044C(void) { original(0x8006044Cu); }
 void o_80060D38(void) { original(0x80060D38u); }
+void o_80060EB0(void) { original(0x80060EB0u); }
 void o_80061934(void) { original(0x80061934u); }
-/* the movie player's decoder (rt_movie.c) */
-void f_80161C94(void) { rt_dispatch(0x80161C94u); }
-void f_80161CE0(void) { rt_dispatch(0x80161CE0u); }
-void f_80161D08(void) { rt_dispatch(0x80161D08u); }
 
 /* ---- the interpreter ---- */
 /* A function's first two words are not the game's any more: AUIPC x6, JALR x6 to g_rv_call. The interpreter has them
@@ -507,6 +517,7 @@ const void* rv_interp(uint32_t pc) {
     return h;
 }
 
+#endif
 /* Decompiled C that waits for an interrupt (include_asm.h's WAITS): time goes on to the next one */
 void rv_waits(void) {
 #ifdef RV_CHECK
@@ -560,16 +571,33 @@ static uint8_t* overlay(uint32_t* bytes) {
     }
 }
 void rv_boot(void) {
-    if ((RT_PTR(0) ^ CODE_FN(g_scratch)) >> 23 || RT_PTR(0) >> 22 & 3 || RT_PTR(0) >> 27 != 9)
+    if ((RT_PTR(0) ^ CODE_FN(g_scratch)) >> 23 || RT_PTR(0) >> 22 & 3 || !RT_HOST_TOP(RT_PTR(0)))
         rt_fatal("guest RAM at %08X, the scratchpad at %08X: not where the game's pointers can be", (unsigned)RT_PTR(0), (unsigned)CODE_FN(g_scratch));
     uint32_t n = 0;
     uint8_t* o = overlay(&n);
     for (unsigned i = 0; i < sizeof patches / sizeof patches[0]; i++) *(uint32_t*)(g_ram + (patches[i][0] & (RAM_SIZE - 1))) = patches[i][1];
     if (!o) RT_LOG("no FMV.CPE on the disc: no movies");
+#ifndef RV_INTERP
     if (rv_translate(o, n)) rt_fatal("the game's code could not be translated");
     free(o);
     rv_stamp(); /* (the rest of the code stays: the interpreter reads it) */
+#else
+    free(o); /* (the game puts it there itself) */
+    if (in_boot()) rt_fatal("no memory for the libraries' code");
+#endif
     for (int k = 0; k < RV_DATA_IN_CODE_N; k++) if (rv_data_in_code[k][0] < 0x80160000u) rv_relocate(rv_data_in_code[k][0], rv_data_in_code[k][1]);
     rv_relocate(rv_code[0][1], rv_code[1][0]);
     rv_relocate(rv_code[1][1], 0x80086800u);
 }
+#if defined(RV_INTERP) && defined(__riscv)
+extern void in_call(void); /* (rv_in_riscv.S) */
+void in_stamp(uint32_t* at, void (*fn)(void)) {
+    const uint32_t d = (fn ? CODE_FN(fn) : CODE_FN(in_call)) - CODE_FN(at);
+    at[0] = 0x00000317u | ((d + 0x800) & 0xFFFFF000u);                     /* auipc t1 */
+    at[1] = (fn ? 0x00030067u : 0x00030367u) | (d & 0xFFF) << 20; /* jalr zero or t1, t1 */
+}
+#elif defined(RV_INTERP)
+extern void in_any(void); /* (rv_in_xtensa.S) */
+uint32_t in_target;       /* (rv_in_calls.h) */
+void in_stamp(uint32_t* at, void (*fn)(void)) { at[0] = CODE_FN(fn ? fn : in_any); }
+#endif

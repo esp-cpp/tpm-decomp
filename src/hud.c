@@ -951,9 +951,9 @@ List* func_8004E390(s32 size, s32 count) {
 INCLUDE_ASM("asm/us/nonmatchings/hud", func_8004E424);
 #else
 /* A list goes. A copy's `self` is less than 0, and it stays, as it is no block of the heap's. (But so is an address on the
- * PlayStation: none ever goes. The port's have bit 30 instead of the top one, and a copy's has not.) */
+ * PlayStation: none ever goes. The port's are not, and are told by where they are.) */
 #ifdef TPM_PORT
-#define LESS_THAN_0(SELF) ((SELF) < 0 || ((SELF) & 0x40000000))
+#define LESS_THAN_0(SELF) ((SELF) < 0 || (u32)(SELF) - (u32)g_ram < 0x200000)
 #else
 #define LESS_THAN_0(SELF) ((SELF) < 0)
 #endif

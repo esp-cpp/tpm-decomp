@@ -214,12 +214,39 @@ int plat_read_sector(uint32_t lba, uint8_t* out) {
     return fread(out, 1, 2352, disc) == 2352 ? 0 : -1;
 }
 uint32_t plat_disc_sectors(void) { return disc_sectors; }
+/* Each block has 16 KB before and behind it that nothing may write to: looked at with every frame */
+#define GUARD 16384u
+#define GUARD_WORD 0x5AC3A53Cu
+static struct { uint32_t* p; uint32_t size; int told; } blocks[32];
 void* plat_alloc(uint32_t size) {
-    void* p = aligned_alloc(4096, (size + 4095) & ~4095u);
-    if (p) memset(p, 0, size);
-    return p;
+    size = (size + 127u) & ~127u;
+    uint8_t* p = aligned_alloc(128, size + 2 * GUARD);
+    if (!p) return NULL;
+    for (uint32_t i = 0; i < GUARD / 4; i++) ((uint32_t*)p)[i] = ((uint32_t*)(p + GUARD + size))[i] = GUARD_WORD;
+    memset(p + GUARD, 0, size);
+    for (int i = 0; i < 32; i++) if (!blocks[i].p) { blocks[i].p = (uint32_t*)(p + GUARD); blocks[i].size = size; blocks[i].told = 0; break; }
+    return p + GUARD;
 }
-void plat_free(void* p) { free(p); }
+void plat_free(void* p) {
+    if (!p) return;
+    for (int i = 0; i < 32; i++) if (blocks[i].p == p) blocks[i].p = NULL;
+    free((uint8_t*)p - GUARD);
+}
+static void guards(uint32_t frame) {
+    for (int b = 0; b < 32; b++) {
+        if (!blocks[b].p || blocks[b].told > 5) continue;
+        for (int behind = 0; behind < 2; behind++) {
+            uint32_t* const g = behind ? blocks[b].p + blocks[b].size / 4 : blocks[b].p - GUARD / 4;
+            int first = -1, last = 0;
+            for (uint32_t i = 0; i < GUARD / 4; i++) if (g[i] != GUARD_WORD) { if (first < 0) first = (int)i; last = (int)i; }
+            if (first < 0) continue;
+            printf("GUARD frame %u: block %d (%u bytes) %s: words %d to %d were written, the first %08x\n", (unsigned)frame, b, (unsigned)blocks[b].size,
+                   behind ? "behind" : "before", behind ? first : first - (int)(GUARD / 4), behind ? last : last - (int)(GUARD / 4), (unsigned)g[first]);
+            blocks[b].told++;
+            for (uint32_t i = 0; i < GUARD / 4; i++) g[i] = GUARD_WORD;
+        }
+    }
+}
 void plat_sleep_us(uint32_t us) { (void)us; }
 /* the worker (--worker): its registers and the game's, whoever does not run */
 static uint32_t other[14], worker_stack[16384] __attribute__((aligned(16)));
@@ -314,11 +341,20 @@ void plat_vblank(void) {
     for (int i = 0; i < nput; i++) if (rt_frame_count() == put_at[i].frame) SW(put_at[i].a, put_at[i].v);
     if (count_voices) voices();
     if (level >= 0 && rt_frame_count() < 1100) g_ram[0xB3BDA] = (uint8_t)level; }
+#ifdef IN_COUNT /* (rv_in.c) */
+extern uint32_t g_in_count[];
+void in_counts(void) {
+    for (int f = 0; f < RV_FUNCS_N; f++) if (g_in_count[f] > 20000) printf("IN %08X %u\n", (unsigned)rv_funcs[f], (unsigned)g_in_count[f]);
+}
+#else
+#define in_counts() ((void)0)
+#endif
 void plat_display_ready(const RtDisplay* d) {
     static uint32_t f;
     static uint64_t last, last_other;
     (void)d;
     f++;
+    guards(f);
     if (f % every == 0 || f >= max_frames) {
         const uint64_t n = instret();
         printf("F %5u vram %08x audio %08x ram %08x now %llu  %.1f M instructions, %.1f the game's\n", (unsigned)f,
@@ -338,6 +374,7 @@ void plat_display_ready(const RtDisplay* d) {
     if (f >= max_frames) {
         helper_report();
         front_report();
+        in_counts();
         if (count_voices) printf("VOICES: %u sounds, heard for %llu frames\n", (unsigned)voices_on, (unsigned long long)voices_heard);
 #ifdef RV_COUNT
         FILE* o = fopen("counts.txt", "w"); /* for counts.py */
@@ -374,6 +411,7 @@ void plat_display_ready(const RtDisplay* d) {
 void plat_code_sync(void* code, uint32_t bytes) {
     __asm__ volatile("fence.i");
     if (code != g_rv_lo) return; /* (rv_stamp's words in the game's RAM) */
+#ifndef RV_INTERP
     FILE* f = fopen("rv.code", "wb");
     if (f) { fwrite(code, 1, bytes, f); fclose(f); }
     f = fopen("rv.map", "w");
@@ -385,6 +423,7 @@ void plat_code_sync(void* code, uint32_t bytes) {
     for (uint32_t a = RV_RG1_LO; a < RV_RG1_HI; a += 4)
         if (g_rv_rg1[(a - RV_RG1_LO) >> 2]) fprintf(f, "%08x %x\n", (unsigned)a, (unsigned)g_rv_rg1[(a - RV_RG1_LO) >> 2]);
     fclose(f);
+#endif
 }
 #endif
 
@@ -462,9 +501,11 @@ int main(void) {
 #endif
 #ifdef RT_RV
         else if (!strcmp(a[i], "--interp") && i + 2 < n) {
+#ifndef RV_INTERP
             extern uint32_t g_rv_interp_range[2];
             g_rv_interp_range[0] = strtoul(a[i + 1], NULL, 16);
             g_rv_interp_range[1] = strtoul(a[i + 2], NULL, 16);
+#endif
             i += 2;
         }
 #endif

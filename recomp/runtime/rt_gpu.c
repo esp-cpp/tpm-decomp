@@ -93,7 +93,15 @@ void Draw_Reset(void) {
  * only its band of rows; everything below that is per worker lives in a
  * Parser, indexed like the rasterizer's own per-core state (soft_core()). */
 static void gpu_drain(void);
+#ifndef RING_WORDS
 #define RING_WORDS (1u << 16)
+#endif
+/* Transfers to and from VRAM go through a buffer. With one smaller than VRAM (at least two rows of 1024 pixels) they do so
+ * some rows at a time */
+#ifndef XFER_PIXELS
+#define XFER_PIXELS (VRAM_W * VRAM_H)
+#endif
+#define XFER_BYTES (XFER_PIXELS * 2 + 4)
 static uint32_t* ring;             /* the async queue: entries of words (below) */
 static uint32_t ring_w, ring_r[2]; /* words; producer / each worker (published) */
 static uint32_t ring_r_local[2];   /* each worker's own position */
@@ -163,6 +171,8 @@ typedef struct {
     RECT xfer_rect;
     uint32_t xfer_words, xfer_pos;
     int xfer_in, xfer_out;
+    int xfer_have; /* pixels in the buffer (out: from its start on, the ones that are read already, too) */
+    int xfer_rows; /* rows of the rectangle that are done */
     uint32_t gpuread_latch;
     uint32_t stat_draw; /* GPUSTAT bits 0-10 from E1 + mask bits */
     uint32_t e2, e3, e4, e5;
@@ -277,7 +287,7 @@ void gpu_reset(void) {
     }
     split = 120;
     disp_off = 1;
-    if (!xfer_buf) xfer_buf = (uint16_t*)plat_alloc(VRAM_W * VRAM_H * 2 + 4);
+    if (!xfer_buf) xfer_buf = (uint16_t*)plat_alloc(XFER_BYTES);
     if (!xfer_buf) rt_fatal("no memory for VRAM transfers");
 }
 
@@ -292,8 +302,6 @@ int gpu_alloc(void) {
     }
 #endif
     if (async_on && !ring) ring = (uint32_t*)plat_alloc(RING_WORDS * sizeof(uint32_t));
-    if (((async_on && list_walker) || (!async_on && front_want)) && !lbuf)
-        lbuf = (uint32_t*)plat_alloc(LBUF_WORDS * sizeof(uint32_t));
     front_on = 0;
     ring_w = ring_r[0] = ring_r[1] = 0;
     lbuf_w = lbuf_r = list_req = list_done = 0;
@@ -306,15 +314,20 @@ int gpu_alloc(void) {
     return g_rt_vram != NULL;
 }
 
-/* what front to back needs, after everything that has to be there */
+static int front_can(void) { return front_want && front_memory && nworkers != 2 && Draw_FrontInit(); }
+static void front_parts(void) { /* front_memory: the texture pages, the arenas, the primitives */
+    Draw_FrontTexels(front_memory, FRONT_PAGES);
+    front_arena = (u32*)(front_memory + FRONT_PAGES * FRONT_PAGE);
+    front_prim = (FrontPrim*)(front_arena + FRONT_ARENA + HELPER_ARENA);
+}
+/* The walked lists, and what front to back needs. After everything else: a save state does without them (rt_snap_dead), so
+ * that they may be outside of the platform's block, if that has not got room for all */
 void gpu_alloc_front(void) {
+    if (((async_on && list_walker) || (!async_on && front_want)) && !lbuf)
+        lbuf = (uint32_t*)plat_alloc(LBUF_WORDS * sizeof(uint32_t));
     if (front_want && lbuf && !front_memory) {
         front_memory = (uint8_t*)plat_alloc(FRONT_BYTES);
-        if (front_memory) {
-            Draw_FrontTexels(front_memory, FRONT_PAGES);
-            front_arena = (u32*)(front_memory + FRONT_PAGES * FRONT_PAGE);
-            front_prim = (FrontPrim*)(front_arena + FRONT_ARENA + HELPER_ARENA);
-        }
+        if (front_memory) front_parts();
     }
 #ifdef RT_FRONT_CHECK
     /* (gpu_mem_bytes does not count these) */
@@ -322,13 +335,13 @@ void gpu_alloc_front(void) {
     if (front_memory && !check_want) check_want = (u16*)plat_alloc(VRAM_W * VRAM_H * 2);
 #endif
     front_now = 0;
-    front_on = front_want && front_memory && nworkers != 2 && Draw_FrontInit();
+    front_on = front_can();
 }
 
 /* what gpu_alloc, gpu_reset and gpu_alloc_front take from plat_alloc: (bytes, count) */
 uint32_t gpu_mem_bytes(int* count) {
     uint32_t n = VRAM_W * VRAM_H * 2;              /* VRAM */
-    n += VRAM_W * VRAM_H * 2 + 4;                  /* transfers */
+    n += XFER_BYTES;                               /* transfers */
     n += RING_WORDS * sizeof(uint32_t);            /* the async queue (if any) */
     n += LBUF_WORDS * sizeof(uint32_t);            /* the walked lists (if any) */
     n += FRONT_BYTES;                              /* front to back (if it is) */
@@ -354,6 +367,8 @@ int rt_snap_preserve(void*** out, int max) {
     if (n < max) out[n++] = Draw_TiledSlot();
     if (n < max) out[n++] = Draw_FrontSlot();
     if (n < max) out[n++] = &helper_on;
+    if (n < max) out[n++] = (void**)&lbuf;
+    if (n < max) out[n++] = (void**)&front_memory; /* (outside of the platform's block, where that has no room for it) */
 #else
     (void)out;
     (void)max;
@@ -361,6 +376,9 @@ int rt_snap_preserve(void*** out, int max) {
     return n;
 }
 void rt_snap_restored(void) {
+    if (front_memory) front_parts();
+    front_now = 0;
+    front_on = front_can(); /* (the state's run may have had the memory for it, and this one not) */
     Draw_FrontForget();
 #ifdef ESP_PLATFORM
     Draw_FlushCaches();
@@ -395,7 +413,8 @@ int rt_snap_dead(void** ptr, uint32_t* size, int max) {
             const uint32_t b = P[i].xfer_words * 4;
             if (b > live) live = b;
         }
-    const uint32_t all = VRAM_W * VRAM_H * 2 + 4;
+    const uint32_t all = XFER_BYTES;
+    if (live > all) live = all;
     if (xfer_buf && live < all && n < max) {
         ptr[n] = (uint8_t*)xfer_buf + live;
         size[n++] = all - live;
@@ -454,6 +473,28 @@ static void fill_now(Parser* p) {
 }
 
 static int s11v(uint32_t v) { return (int)(((v & 0x7FF) ^ 0x400) - 0x400); }
+
+/* the next rows of a transfer's rectangle, `rows` of them if there are as many */
+static RECT xfer_part(const Parser* p, int rows) {
+    RECT r = p->xfer_rect;
+    r.y = (short)((r.y + p->xfer_rows) & (VRAM_H - 1));
+    if (rows > r.h - p->xfer_rows) rows = r.h - p->xfer_rows;
+    r.h = (short)rows;
+    return r;
+}
+/* out of VRAM: the next rows into the buffer; xfer_have: how many of its pixels are read already */
+static void xfer_more(Parser* p) {
+    const RECT r = xfer_part(p, (int)(XFER_PIXELS / (uint32_t)p->xfer_rect.w));
+    if (r.h > 0) Draw_StoreImage(&r, (u_long*)xfer_buf);
+    xfer_buf[r.w * r.h] = 0; /* (of an odd number the last word's other half) */
+    p->xfer_rows += r.h;
+    p->xfer_have = 0;
+}
+static uint32_t xfer_next(Parser* p) {
+    const int in = (int)(XFER_PIXELS / (uint32_t)p->xfer_rect.w) * p->xfer_rect.w; /* (what a full buffer has) */
+    if (p->xfer_have >= in && p->xfer_rows < p->xfer_rect.h) xfer_more(p);
+    return xfer_buf[p->xfer_have++];
+}
 
 /* words in a GP0 packet, from its first word */
 static int packet_len(uint32_t w) {
@@ -637,13 +678,14 @@ static void exec_packet_(Parser* p) {
         r->h = (short)((((cmd[2] >> 16) & 0xFFFF) - 1) & 0x1FF) + 1;
         p->xfer_words = ((uint32_t)r->w * r->h + 1) / 2;
         p->xfer_pos = 0;
+        p->xfer_have = p->xfer_rows = 0;
         if (c < 0xC0) {
             p->xfer_in = 1;
         } else {
             gpu_barrier();
             if (is_lead()) {
-                Draw_StoreImage(r, (u_long*)xfer_buf);
-                if ((r->w * r->h) & 1) xfer_buf[r->w * r->h] = 0;
+                p->xfer_have = p->xfer_rows = 0;
+                xfer_more(p);
                 p->xfer_out = 1;
             }
             gpu_barrier();
@@ -698,11 +740,12 @@ static void gp0_exec(Parser* p, uint32_t w) {
     if (p->xfer_in) {
         const int lead = is_lead();
         if (lead) {
-            xfer_buf[2 * p->xfer_pos] = (uint16_t)w;
-            xfer_buf[2 * p->xfer_pos + 1] = (uint16_t)(w >> 16);
+            xfer_buf[p->xfer_have] = (uint16_t)w;
+            xfer_buf[p->xfer_have + 1] = (uint16_t)(w >> 16);
         }
-        if (++p->xfer_pos >= p->xfer_words) {
-            p->xfer_in = 0;
+        p->xfer_have += 2;
+        if (++p->xfer_pos >= p->xfer_words || p->xfer_have + 2 > XFER_PIXELS) {
+            if (p->xfer_pos >= p->xfer_words) p->xfer_in = 0;
             /* one worker writes it, and nobody draws past it before then:
              * it may be a texture the other band's next primitive reads, or
              * a picture the other worker is about to draw over */
@@ -710,11 +753,17 @@ static void gp0_exec(Parser* p, uint32_t w) {
             gpu_barrier();
             if (lead) {
                 uint64_t t0 = timing_packets ? plat_time_us() : 0;
-                if (front_now) Draw_FrontWritten(p->xfer_rect.x, p->xfer_rect.y, p->xfer_rect.w, p->xfer_rect.h);
-                Draw_LoadImage(&p->xfer_rect, (u_long*)xfer_buf);
+                const RECT r = xfer_part(p, p->xfer_have / p->xfer_rect.w);
+                if (front_now) Draw_FrontWritten(r.x, r.y, r.w, r.h);
+                Draw_LoadImage(&r, (u_long*)xfer_buf);
                 if (timing_packets) g_rt_prof.gpu += plat_time_us() - t0;
             }
             gpu_barrier();
+            /* (the beginning of a row stays for the next part) */
+            const int went = p->xfer_have / p->xfer_rect.w * p->xfer_rect.w;
+            p->xfer_rows += p->xfer_have / p->xfer_rect.w;
+            p->xfer_have -= went;
+            if (lead && p->xfer_in) memmove(xfer_buf, xfer_buf + went, (size_t)p->xfer_have * 2);
         }
         return;
     }
@@ -1825,7 +1874,7 @@ uint32_t gpu_read(void) {
     gpu_drain();
     Parser* p = &P[lead_idx()];
     if (p->xfer_out) {
-        uint32_t v = xfer_buf[2 * p->xfer_pos] | ((uint32_t)xfer_buf[2 * p->xfer_pos + 1] << 16);
+        const uint32_t a = xfer_next(p), v = a | xfer_next(p) << 16;
         if (++p->xfer_pos >= p->xfer_words) p->xfer_out = 0;
         return v;
     }

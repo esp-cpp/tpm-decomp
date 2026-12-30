@@ -7,9 +7,8 @@
  * sector lands). Here its play function, 0x80160C7C (movie index, table of
  * 8-byte entries whose first three bytes are the movie's BCD position), is
  * replaced: the movie's sectors are read from the disc at double speed in
- * emulated time, each frame goes through the game's own VLC decoder (the
- * recompiled 0x80161D08, its tables built by 0x80161C94) and the MDEC's
- * decoding (rt_mdec.c), and into VRAM through the GPU queue; the XA audio
+ * emulated time, each frame is decoded from its bitstream (rt_mdec.c) and
+ * goes into VRAM through the GPU queue; the XA audio
  * sectors are decoded into the SPU's CD input (Psyz_CdPullSamples). Start
  * or Cross skips. Emulated time runs on through rt_poll, so pausing, the
  * menu and save states work as anywhere else. */
@@ -23,10 +22,6 @@
 #define A1 g_cpu.r[5]
 #define V0 g_cpu.r[2]
 
-/* the overlay's functions, recompiled only with the disc (recomp.py --disc) */
-void f_80161C94(void) __attribute__((weak)); /* DecDCTvlcBuild: tables to the scratchpad */
-void f_80161CE0(void) __attribute__((weak)); /* DecDCTvlcSize */
-void f_80161D08(void) __attribute__((weak)); /* DecDCTvlc */
 unsigned int Psyz_SpuRead(unsigned int reg);
 void Psyz_SpuWrite(unsigned int reg, unsigned short value);
 
@@ -124,38 +119,16 @@ static int movies_on = 1;
 void rt_set_movies(int on) { movies_on = on; }
 int rt_movies_on(void) { return movies_on; }
 
-/* the overlay's own buffers (its .bss, unused while this plays): the frame's
- * bitstream and the VLC decoder's output */
+/* the overlay's own buffer (its .bss, unused while this plays) for the frame's
+ * bitstream */
 #define MOV_BS 0x80176218u
 #define MOV_BS_MAX (24u * 2016u) /* (the original's ring: 32 sectors) */
-#define MOV_OUT 0x801C955Cu
 #define MOV_SECTOR_DATA 2016u
 #define MOV_QUANT 0x8017445Cu /* the MDEC's quantization tables (luma, chroma) */
 #define MOV_SCALE 0x801744E0u /* and its IDCT scale table */
 
 static void spu_set(uint32_t reg, uint16_t v) { Psyz_SpuWrite(reg, v); }
 static uint16_t spu_get(uint32_t reg) { return Psyz_SpuRead(reg); }
-
-/* one 16-pixel column: rows `first`, `first + step`, ... (`rows` of them)
- * to VRAM at (x, y) */
-static void upload_column(const uint16_t* colpx, int first, int step, int rows, int x, int y) {
-    gpu_gp0(0xA0000000u);
-    gpu_gp0(((uint32_t)y << 16) | (uint32_t)x);
-    gpu_gp0(((uint32_t)rows << 16) | 16u);
-    uint32_t buf[256]; /* (the queue takes up to 256 words at once) */
-    int n = 0;
-    for (int i = 0; i < rows; i++) {
-        const uint16_t* row = &colpx[(first + i * step) * 16];
-        for (int c = 0; c < 16; c += 2) {
-            buf[n++] = row[c] | ((uint32_t)row[c + 1] << 16);
-            if (n == 256) {
-                gpu_gp0_words(buf, (uint32_t)n);
-                n = 0;
-            }
-        }
-    }
-    if (n) gpu_gp0_words(buf, (uint32_t)n);
-}
 
 static void fill_black(int y) {
     gpu_gp0(0x02000000u);
@@ -167,16 +140,8 @@ static void fill_black(int y) {
  * picture for the non-interlaced screen (taller ones lose the overscan,
  * evenly); taller is the interlaced screen's: every other line,
  * letterboxed. */
-static void show_frame(int w, int h, int buf_y) {
-    /* the VLC decoder: bitstream at MOV_BS, MDEC words to MOV_OUT */
-    g_cpu.r[4] = RT_PTR(MOV_BS);
-    g_cpu.r[5] = RT_PTR(MOV_OUT);
-    g_cpu.r[31] = 0;
-    f_80161D08();
-    const uint32_t hdr = LW(MOV_OUT);
-    const uint32_t nwords = hdr & 0xFFFF;
-    if (nwords == 0 || nwords > 0x8000u) return;
-    mdec_native_begin((const uint32_t*)(g_ram + (MOV_OUT & (RAM_SIZE - 1))), nwords + 1);
+static void show_frame(int w, int h, uint32_t bytes, int buf_y) {
+    if (!mdec_native_begin((const uint16_t*)(g_ram + (MOV_BS & (RAM_SIZE - 1))), bytes)) return;
     /* macroblocks come column by column, top to bottom */
     const int cols = (w + 15) / 16, mbrows = (h + 15) / 16;
     const int step = h > 300 ? 2 : 1;
@@ -187,14 +152,20 @@ static void show_frame(int w, int h, int buf_y) {
     }
     const int y0 = buf_y + (240 - rows) / 2;
     const int x0 = w < 320 ? (320 - cols * 16) / 2 : 0;
-    static uint16_t colpx[16 * 512];
-    for (int c = 0; c < cols && x0 + c * 16 < 1024; c++) {
-        for (int m = 0; m < mbrows && m < 32; m++) {
-            uint16_t mb[256];
-            if (!mdec_native_mb(mb)) memset(mb, 0, sizeof mb);
-            for (int r = 0; r < 16; r++) memcpy(&colpx[(m * 16 + r) * 16], &mb[r * 16], 32);
+    for (int c = 0; c < cols; c++) {
+        const int x = x0 + c * 16;
+        int y = y0;
+        for (int m = 0; m < mbrows; m++) {
+            unsigned mask = 0; /* the rows of it that are shown */
+            int n = 0;
+            for (int r = m * 16; r < m * 16 + 16; r++)
+                if (r >= first && r < first + rows * step && !((r - first) % step)) mask |= 1u << (r & 15), n++;
+            if (x + 16 > 1024) mask = 0;
+            uint32_t words[3 + 128] = {0xA0000000u, (uint32_t)y << 16 | (uint32_t)x, (uint32_t)n << 16 | 16u};
+            if (!mdec_native_mb((uint16_t*)(words + 3), mask)) memset(words + 3, 0, sizeof words - 12);
+            if (mask) gpu_gp0_words(words, 3 + (uint32_t)n * 8);
+            y += n;
         }
-        upload_column(colpx, first, step, rows, x0 + c * 16, y0);
     }
 }
 
@@ -203,22 +174,10 @@ static int bcd(uint8_t b) { return (b >> 4) * 10 + (b & 15); }
 /* 0x80160C7C: play movie `a0` of the table at `a1` */
 void hle_PlayMovie(void) {
     const uint32_t idx = A0, table = A1;
-    if (!f_80161C94 || !f_80161CE0 || !f_80161D08) { /* no overlay: no movie */
-        V0 = 0;
-        return;
-    }
     const uint32_t e = table + idx * 8;
     const uint32_t lba0 = (uint32_t)((bcd(LBU(e)) * 60 + bcd(LBU(e + 1))) * 75 + bcd(LBU(e + 2))) - 150u;
     RT_LOG("movie %u at %02X:%02X:%02X (lba %u)", (unsigned)idx, LBU(e), LBU(e + 1), LBU(e + 2),
            (unsigned)lba0);
-    /* the decoder's tables go to the scratchpad, which holds the caller's
-     * gp/ra (0x80083F00) and more: kept and put back */
-    uint8_t scratch[SCRATCH_SIZE];
-    memcpy(scratch, g_scratch, sizeof scratch);
-    g_cpu.r[31] = 0;
-    f_80161C94();
-    g_cpu.r[4] = 0;
-    f_80161CE0(); /* DecDCTvlcSize(0): no limit */
     /* DecDCTReset's tables, from the overlay's data, as it sends them */
     mdec_write(1, 0x80000000u);
     mdec_write(0, 0x40000001u);
@@ -250,6 +209,10 @@ void hle_PlayMovie(void) {
     int w = 0, h = 0, done = 0, others = 0, skipped = 0;
     while (!done) {
         rt_poll();
+        if (g_now < next) { /* nothing to do until the next sector: there at once (a poll at a time took a third of the box's time) */
+            rt_idle((uint32_t)(next - g_now));
+            rt_keep_time();
+        }
         const uint16_t pad = plat_pad_buttons(0);
         if ((pad & ~pad_prev) & ((1u << 3) | (1u << 14))) { /* Start / Cross: skip */
             skipped = 1;
@@ -289,7 +252,7 @@ void hle_PlayMovie(void) {
                 last_frame = frame;
                 frames++;
                 const int y = shown ? 0 : 256;
-                show_frame(w, h, y);
+                show_frame(w, h, nsec < 24 ? nsec * MOV_SECTOR_DATA : MOV_BS_MAX, y);
                 gpu_gp1(0x05000000u | ((uint32_t)y << 10));
                 gpu_gp1(0x03000000u); /* display on */
                 shown ^= 1;
@@ -304,6 +267,5 @@ void hle_PlayMovie(void) {
     spu_set(0x1B0, cdl0);
     spu_set(0x1B2, cdr0);
     hw_spu_inline(0);
-    memcpy(g_scratch, scratch, sizeof scratch);
     V0 = 0;
 }

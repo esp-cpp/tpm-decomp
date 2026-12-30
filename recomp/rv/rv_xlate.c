@@ -12,6 +12,7 @@
  *  - Code can be entered where branches, calls' returns and pointers lead (F_LABEL): there nothing is assumed.
  *  - HI and LO are computed where MFHI, MFLO read them, or stored when something else may. */
 #include "rv.h"
+#ifndef RV_INTERP /* (rv_in.c) */
 
 #include <stdlib.h>
 #include <string.h>
@@ -1710,3 +1711,4 @@ int rv_translate(const uint8_t* overlay, uint32_t overlay_bytes) {
     free(fl);
     return rc;
 }
+#endif
