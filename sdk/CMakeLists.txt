@@ -133,5 +133,5 @@ emu_sdk_add_core(tpm
   FAST_CODE_FUNCTIONS ${fast_functions}
   SOURCES ${asm_srcs} ${game} ${native_srcs} ${glue}
   INCLUDE_DIRS "${MGS_SDK}/include" "${CMAKE_CURRENT_LIST_DIR}" ${rt}
-  DEFINITIONS ${defs} ${config_defs} "TPM_CORE_VERSION=\"${version}\""
+  DEFINITIONS ${defs} ${config_defs}
   OPTIONS $<$<COMPILE_LANGUAGE:CXX>:-Wno-error>)
