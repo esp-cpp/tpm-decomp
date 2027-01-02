@@ -64,8 +64,10 @@ game keeps its speed.
 | SELECT + A / B | the next weapon, the one before |
 | SELECT by itself | SELECT, when it is let go |
 
-**Save states** load only into the build of the core that wrote them, and only if
-the game's memory is at the same address: a new firmware can move it. On the box
+**Save states** load only into the very core that wrote them (the same sources give
+the same `tpm.core`, wherever it is built: they stay good until the code, the tools
+or the settings change), and only if the game's memory is at the same address: a new
+firmware can move it. On the box
 the code in internal RAM has to be at the same address, too, which it is unless
 something else took that memory first. The game's own saves (START, Save Game)
 do not depend on any of this: they are on a memory card,
